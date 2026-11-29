@@ -82,6 +82,12 @@ sshd_eff_for() { # sshd_eff_for 用户 [来源地址]
   awk '{ $1 = tolower($1); print }' <<<"$out"
 }
 
+ssh_x11_value() { # 按指定用户和当前连接读取生效值，不使用解析文件的推测结果
+  local out
+  out=$(sshd_eff_for "$1") || return 1
+  awk '$1 == "x11forwarding" { print $2 }' <<<"$out"
+}
+
 if [[ -z ${SSHD_BIN:-} ]]; then
   if [[ -x /usr/sbin/sshd ]]; then SSHD_BIN=/usr/sbin/sshd; else SSHD_BIN=$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd); fi
 fi

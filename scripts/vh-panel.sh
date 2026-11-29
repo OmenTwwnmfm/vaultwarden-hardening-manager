@@ -69,11 +69,18 @@ change_port() {
   cur=$(panel_port_of "$url")
   [[ -n $cur ]] || { log_err "无法读取当前面板端口（1pctl user-info）"; return 1; }
   echo "当前端口：$cur"
-  read -r -p "新端口（1024-65535，回车取消）: " new || return 0
-  [[ -n $new ]] || return 0
-  [[ $new =~ ^[0-9]+$ ]] && ((new >= 1024 && new <= 65535)) || { log_err "端口需在 1024-65535 之间"; return 1; }
+  while :; do
+    read -r -p "新端口（1024-65535，回车取消）: " new || return 0
+    [[ -n $new ]] || return 0
+    if [[ ! $new =~ ^[0-9]{1,5}$ ]] || ((10#$new < 1024 || 10#$new > 65535)); then
+      log_err "端口需在 1024-65535 之间，请重新输入"
+      continue
+    fi
+    new=$((10#$new))
+    [[ -z $(ss -ltnH "sport = :$new" 2>/dev/null) ]] || { log_err "端口 $new 已被占用，请重新输入"; continue; }
+    break
+  done
   [[ $new == "$cur" ]] && { log_info "端口未变化"; return 0; }
-  [[ -z $(ss -ltnH "sport = :$new" 2>/dev/null) ]] || { log_err "端口 $new 已被占用"; return 1; }
   wait_port_allowed "$new" || { log_info "已取消"; return 0; }
   echo
   echo "修改后面板会自动重启，访问地址变为：${url/:$cur/:$new}"
@@ -100,7 +107,7 @@ change_account() {
   echo "  [2] 修改密码"
   echo "  [0] 返回"
   local c
-  read -r -p "请选择：" c || return 0
+  c=$(read_choice "请选择：" '0 1 2') || return 0
   case $c in
     1)
       confirm_yes "修改面板用户名？此操作无法回滚，接下来由 1pctl 直接提示输入" || return 0
@@ -109,7 +116,7 @@ change_account() {
       ;;
     2)
       local g
-      read -r -p "需要 vhm 生成一个 20 位随机密码供你粘贴吗？[Y/n] " g || return 0
+      g=$(read_default_choice "需要 vhm 生成一个 20 位随机密码供你粘贴吗？[Y/n] " y 'y Y n N') || return 0
       if [[ ${g,,} != n ]]; then
         printf '\n%s建议密码（只显示这一次，请先保存到密码管理器）：%s\n\n    %s\n\n' "$C_Y" "$C_0" "$(gen_password)"
       fi
@@ -129,7 +136,7 @@ change_listen() {
   echo "当前：$cur（ipv6 表示监听 [::]，同时接受 IPv4 与 IPv6 连接）"
   echo "  [1] 只监听 IPv4   [2] 监听 IPv6（同时接受 IPv4）   [0] 返回"
   local c
-  read -r -p "请选择：" c || return 0
+  c=$(read_choice "请选择：" '0 1 2') || return 0
   case $c in
     1) want=ipv4 ;;
     2) want=ipv6 ;;
@@ -161,7 +168,7 @@ service_menu() {
   echo
   echo "  [1] 启动   [2] 停止   [3] 重启   [0] 返回"
   local c act
-  read -r -p "请选择：" c || return 0
+  c=$(read_choice "请选择：" '0 1 2 3') || return 0
   case $c in
     1) act=start ;;
     2) act=stop ;;
@@ -197,7 +204,7 @@ reset_menu() {
   log_warn "以下操作会降低面板安全性，只在被面板挡在外面（忘记安全入口、换了 IP、两步验证设备丢失等）时使用。"
   log_warn "重置无法回滚。恢复访问后请立即在 1Panel →「面板设置」→「安全」中重新设置。"
   echo
-  local avail items=() i=0 it
+  local avail items=() i=0 it choices=0
   avail=" $(reset_available) "
   for it in "${RESET_ITEMS[@]}"; do
     [[ $avail == *" $it "* ]] && items+=("$it")
@@ -208,12 +215,13 @@ reset_menu() {
   fi
   for it in "${items[@]}"; do
     i=$((i + 1))
+    choices+=" $i"
     printf '  [%d] %-9s %s\n' "$i" "$it" "$(reset_desc "$it")"
   done
   echo "  [0] 返回"
   local c ans
-  read -r -p "请选择：" c || return 0
-  [[ $c =~ ^[0-9]+$ ]] && ((c >= 1 && c <= ${#items[@]})) || return 0
+  c=$(read_choice "请选择：" "$choices") || return 0
+  [[ $c != 0 ]] || return 0
   it=${items[$((c - 1))]}
   echo
   echo "将执行：1pctl reset $it —— $(reset_desc "$it")"
@@ -224,12 +232,14 @@ reset_menu() {
   _log_file WARN "1Panel 应急重置：$it"
 }
 
-case ${1:-status} in
-  status) need_root; show_status ;;
-  port) need_root; with_lock change_port ;;
-  account) need_root; with_lock change_account ;;
-  listen) need_root; with_lock change_listen ;;
-  service) need_root; with_lock service_menu ;;
-  reset) need_root; with_lock reset_menu ;;
-  *) die "未知参数：$1" ;;
-esac
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  case ${1:-status} in
+    status) need_root; show_status ;;
+    port) need_root; with_lock change_port ;;
+    account) need_root; with_lock change_account ;;
+    listen) need_root; with_lock change_listen ;;
+    service) need_root; with_lock service_menu ;;
+    reset) need_root; with_lock reset_menu ;;
+    *) die "未知参数：$1" ;;
+  esac
+fi

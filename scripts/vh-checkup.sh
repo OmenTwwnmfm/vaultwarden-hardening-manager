@@ -1,21 +1,28 @@
 #!/usr/bin/env bash
-# VPS 安全体检（只读）：端口与放行规则、Docker 暴露、SSH、Fail2Ban、系统、1Panel、Vaultwarden
-# 结果分为 正常 / 注意 / 危险，每项附一句处理建议；不修改任何配置
+# VPS 安全体检：端口与放行规则、Docker 暴露、SSH、Fail2Ban、系统、1Panel、Vaultwarden
+# 检查本身只读；结束后可选择调用相应管理向导处理发现的问题。
 set -Euo pipefail
 VH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # shellcheck source=scripts/vh-common.sh
 source "$VH_DIR/vh-common.sh"
 
 N_OK=0 N_WARN=0 N_BAD=0
-chk() { # chk ok|warn|bad 标题 说明 [建议]
-  local tag
+FIX_IDS=() FIX_LABELS=()
+chk() { # chk ok|warn|bad 标题 说明 [建议] [操作 ID] [操作名称]
+  local tag id
   case $1 in
     ok) tag="${C_G}[正常]${C_0}"; N_OK=$((N_OK + 1)) ;;
     warn) tag="${C_Y}[注意]${C_0}"; N_WARN=$((N_WARN + 1)) ;;
     *) tag="${C_R}[危险]${C_0}"; N_BAD=$((N_BAD + 1)) ;;
   esac
-  printf '  %s %s：%s\n' "$tag" "$2" "$(redact "$3")"
-  [[ $1 != ok && -n ${4:-} ]] && printf '         %s→ %s%s\n' "$C_D" "$4" "$C_0"
+  if [[ ${checkup_refresh:-0} != 1 ]]; then
+    printf '  %s %s：%s\n' "$tag" "$2" "$(redact "$3")"
+    [[ $1 != ok && -n ${4:-} ]] && printf '         %s→ %s%s\n' "$C_D" "$4" "$C_0"
+  fi
+  if [[ $1 != ok && -n ${5:-} ]]; then
+    for id in "${FIX_IDS[@]}"; do [[ $id != "$5" ]] || return 0; done
+    FIX_IDS+=("$5") FIX_LABELS+=("${6:-$2}")
+  fi
   return 0
 }
 
@@ -25,7 +32,7 @@ public_addr() { [[ $1 == 0.0.0.0 || $1 == '*' || $1 == '[::]' || $1 == :: || $1 
 # 防火墙规则由 1Panel 管理，这里只看「监听在所有地址上的端口」在防火墙中是否对所有 IP 放行
 check_ports() {
   title "端口暴露"
-  local fw proto addr host port proc open=() limited=() blocked=()
+  local fw proto addr host port proc open=() limited=() blocked=() unknown=()
   local -A seen=()
   fw=$(fw_type)
   if [[ $fw == none ]]; then
@@ -45,14 +52,17 @@ check_ports() {
       all) open+=("$port/$proto(${proc:-?})") ;;
       limited) limited+=("$port/$proto(${proc:-?})") ;;
       none) blocked+=("$port/$proto") ;;
-      *) open+=("$port/$proto(${proc:-?})?") ;;
+      *) unknown+=("$port/$proto(${proc:-?})") ;;
     esac
   done < <(ss -H -tulpn 2>/dev/null | awk '{ print $1, $5, $7 }')
   if ((${#open[@]})); then
-    chk warn "对所有 IP 开放的端口" "${open[*]}" "逐个确认是否需要对外；面板、数据库等管理端口建议在 1Panel 防火墙中只放行你的 IP（? 表示无法判断放行范围）"
+    chk warn "对所有 IP 开放的端口" "${open[*]}" "逐个确认是否需要对外；面板、数据库等管理端口建议在 1Panel 防火墙中只放行你的 IP"
+  elif ((${#unknown[@]})); then
+    chk warn "对所有 IP 开放的端口" "已检查的规则中未发现，另有端口的放行范围无法判断"
   else
     chk ok "对所有 IP 开放的端口" "无"
   fi
+  ((${#unknown[@]})) && chk warn "放行范围无法判断" "${unknown[*]}" "请核对 [15] 的规则和服务商安全组"
   ((${#limited[@]})) && chk ok "只对指定 IP 放行" "${limited[*]}"
   ((${#blocked[@]})) && chk ok "监听但被防火墙拦截" "${blocked[*]}"
   return 0
@@ -99,7 +109,7 @@ check_docker() {
 # ---------- SSH ----------
 check_ssh() {
   title "SSH"
-  local eff root_eff user pa pk prl root_pa root_methods root_pam port mat lgt x11 pep
+  local eff root_eff user pa pk prl root_pa root_methods root_pam port mat lgt x11_x_user x11 pep
   user=$(access_user) || user=root
   eff=$(sshd_view) || eff=""
   root_eff=$(sshd_eff_for root) || root_eff=""
@@ -141,7 +151,8 @@ check_ssh() {
   # 以下几项只在 sshd -T 可用时才有值；读不到就不显示
   mat=$(awk '$1 == "maxauthtries" { print $2 }' <<<"$eff")
   lgt=$(awk '$1 == "logingracetime" { print $2 }' <<<"$eff")
-  x11=$(awk '$1 == "x11forwarding" { print $2 }' <<<"$eff")
+  x11_x_user=$(ssh_login_user || printf '%s\n' "$user")
+  x11=$(ssh_x11_value "$x11_x_user") || x11=""
   pep=$(awk '$1 == "permitemptypasswords" { print $2 }' <<<"$eff")
   if [[ $pep == yes ]]; then chk bad "空密码登录" "PermitEmptyPasswords yes" "立即改为 PermitEmptyPasswords no"; fi
   if [[ $mat =~ ^[0-9]+$ ]] && ((mat > 6)); then
@@ -150,7 +161,9 @@ check_ssh() {
   if [[ $lgt =~ ^[0-9]+$ ]] && ((lgt == 0 || lgt > 120)); then
     chk warn "LoginGraceTime" "${lgt} 秒（0 表示不限制）" "建议 30–60 秒，未完成登录的连接会更快被断开"
   fi
-  if [[ $x11 == yes ]]; then chk warn "X11Forwarding" "已开启" "VPS 通常不需要图形转发，建议设置 X11Forwarding no"; fi
+  if [[ $x11 == yes ]]; then
+    chk warn "X11Forwarding" "已开启（$x11_x_user）" "VPS 通常不需要图形转发" ssh-x11 "关闭 X11 转发"
+  fi
   if [[ -f $ROOT_KEYS ]] && [[ $(stat -c %a "$ROOT_KEYS") =~ [0-7][1-7][0-7]$|[0-7][0-7][1-7]$ ]]; then
     chk warn "authorized_keys 权限" "$(stat -c %a "$ROOT_KEYS")" "chmod 600 $ROOT_KEYS"
   fi
@@ -165,11 +178,11 @@ check_ssh() {
 check_f2b() {
   title "Fail2Ban"
   if ! command -v fail2ban-client >/dev/null 2>&1; then
-    chk warn "Fail2Ban" "未安装" "在 [16] 安装并配置 SSH 防护"
+    chk warn "Fail2Ban" "未安装" "在 [16] 安装并配置 SSH 防护" fail2ban "安装并配置 Fail2Ban"
   elif ! systemctl is-active --quiet fail2ban; then
-    chk bad "Fail2Ban" "已安装但未运行" "systemctl enable --now fail2ban，或在 [16] 重新配置"
+    chk bad "Fail2Ban" "已安装但未运行" "在 [16] 检查并应用配置" fail2ban "配置并启动 Fail2Ban"
   elif ! fail2ban-client status sshd >/dev/null 2>&1; then
-    chk warn "Fail2Ban" "运行中，但没有 sshd 防护" "在 [16] 配置"
+    chk warn "Fail2Ban" "运行中，但没有 sshd 防护" "在 [16] 配置" fail2ban "配置 Fail2Ban SSH 防护"
   else
     chk ok "Fail2Ban" "sshd 防护运行中，当前封禁 $(f2b_banned) 个 IP"
   fi
@@ -181,21 +194,27 @@ check_system() {
   local u0 sudoers
   u0=$(awk -F: '$3 == 0 && $1 != "root" { print $1 }' /etc/passwd | paste -sd' ')
   if [[ -n $u0 ]]; then chk bad "UID 为 0 的账户" "root 以外：$u0" "确认来源，不认识的立即删除"; else chk ok "UID 为 0 的账户" "只有 root"; fi
-  sudoers=$(getent group sudo wheel 2>/dev/null | awk -F: '{ print $4 }' | tr ',' '\n' | sed '/^$/d' | sort -u | paste -sd' ')
+  sudoers=$({ getent group sudo wheel 2>/dev/null || true; } | awk -F: '{ print $4 }' | tr ',' '\n' | sed '/^$/d' | sort -u | paste -sd' ')
   if [[ -n $sudoers ]]; then chk warn "sudo 用户" "$sudoers" "确认都是你认识的账户"; else chk ok "sudo 用户" "无（仅 root）"; fi
   if [[ $(apt-config dump 2>/dev/null | sed -nE 's/^APT::Periodic::Unattended-Upgrade "([0-9]+)";/\1/p') =~ ^[1-9] ]] && systemctl is-enabled --quiet unattended-upgrades 2>/dev/null; then
     chk ok "自动安全更新" "已启用"
   else
     chk warn "自动安全更新" "未启用" "在 [23] 启用"
   fi
-  local bad=() k want v
-  for k in net.ipv4.tcp_syncookies=1 net.ipv4.conf.all.rp_filter=1 net.ipv4.conf.all.accept_redirects=0 net.ipv4.conf.all.send_redirects=0 net.ipv4.conf.all.accept_source_route=0; do
-    want=${k#*=} k=${k%%=*}
+  local bad=() p k want v checked=0
+  for p in "${SYSCTL_PARAMS[@]}"; do
+    want=${p#*=} k=${p%%=*}
     v=$(sysctl -n "$k" 2>/dev/null) || continue
-    [[ $k == *rp_filter && $v == 2 ]] && continue
+    checked=$((checked + 1))
     [[ $v == "$want" ]] || bad+=("$k=$v")
   done
-  if ((${#bad[@]})); then chk warn "内核网络参数" "${bad[*]}" "在 [24] 加固"; else chk ok "内核网络参数" "已加固"; fi
+  if ((${#bad[@]})); then
+    chk warn "内核网络参数" "${bad[*]}" "在 [24] 加固" sysctl "应用建议的内核网络参数"
+  elif ((checked)); then
+    chk ok "内核网络参数" "可读取的参数符合建议值"
+  else
+    chk warn "内核网络参数" "无法读取参数"
+  fi
   if [[ -f /var/run/reboot-required ]]; then chk warn "重启" "有更新需要重启才能生效" "择机重启 VPS"; fi
   local unit target missing=()
   for unit in /etc/systemd/system/vhm-*.service; do
@@ -241,23 +260,29 @@ check_vw() {
     return 0
   fi
   echo "  实例：$VW_CONTAINER（$VW_DATA_DIR）"
-  local sig domain
+  local sig domain reason
   sig=$(vw_eff signups_allowed SIGNUPS_ALLOWED true)
-  if [[ $sig == false ]]; then chk ok "开放注册" "已关闭"; else chk bad "开放注册" "已开启，任何人都能注册" "在 [19] 关闭"; fi
+  if [[ $sig == false ]]; then chk ok "开放注册" "已关闭"; else chk bad "开放注册" "已开启，任何人都能注册" "在 [19] 关闭" vw-signups "关闭开放注册"; fi
   case $(vw_admin_state) in
     off) chk ok "后台 /admin" "已关闭" ;;
-    argon2) chk warn "后台 /admin" "已开启（argon2 哈希令牌）" "不用时在 [20] 关闭，或在 OpenResty 中限制 /admin 的来源 IP" ;;
-    plain) chk bad "后台 /admin" "已开启，令牌为明文保存" "在 [20] 更换为 argon2 哈希令牌" ;;
-    notoken) chk bad "后台 /admin" "免令牌访问（DISABLE_ADMIN_TOKEN=true）" "在 [20] 关闭或设置令牌" ;;
+    argon2) chk warn "后台 /admin" "已开启（argon2 哈希令牌）" "不用时在 [20] 关闭，或在 OpenResty 中限制 /admin 的来源 IP" vw-admin "关闭后台 /admin" ;;
+    plain) chk bad "后台 /admin" "已开启，令牌为明文保存" "在 [20] 关闭或更换为 argon2 哈希令牌" vw-admin "关闭后台 /admin" ;;
+    notoken) chk bad "后台 /admin" "免令牌访问（DISABLE_ADMIN_TOKEN=true）" "在 [20] 关闭或设置令牌" vw-admin "关闭后台 /admin" ;;
   esac
   domain=$(vw_eff domain DOMAIN "")
-  if [[ $domain == https://* ]]; then chk ok "DOMAIN" "$domain"; else chk bad "DOMAIN" "${domain:-未设置}（非 https）" "1Panel 网站中为该域名启用 HTTPS，并在应用参数中设置 https:// 域名"; fi
+  if vw_domain_validate "$domain" >/dev/null 2>&1; then
+    chk ok "DOMAIN" "$domain"
+  else
+    if [[ -n $domain ]]; then reason="不是有效的 HTTPS 地址"; else reason="未设置"; fi
+    chk bad "DOMAIN" "$reason" "使用已配好 HTTPS 的 Vaultwarden 公开地址" vw-domain "设置 DOMAIN"
+  fi
   local loose=() p m
   while IFS= read -r p; do
-    m=$(stat -c '%a' "$p") || continue
+    m=$(stat -c '%a' -- "$p" 2>/dev/null) || continue
+    [[ $m =~ ^[0-7]{1,4}$ ]] || continue
     (((8#$m & 8#077) != 0)) && loose+=("${p#"$VW_DATA_DIR"/}:$m")
   done < <(vw_sensitive_paths)
-  if ((${#loose[@]})); then chk warn "数据目录权限" "同组或其他用户可访问：${loose[*]}" "chmod -R go-rwx $VW_DATA_DIR"; else chk ok "数据目录权限" "同组和其他用户无权限"; fi
+  if ((${#loose[@]})); then chk warn "数据目录权限" "同组或其他用户可能访问：${loose[*]}" "使用体检后的按项处理或在 [22] 收紧权限" vw-permissions "收紧数据目录权限"; else chk ok "数据目录权限" "同组和其他用户无权限"; fi
   if command -v vbm >/dev/null 2>&1 || vbm_installed; then
     local res st when
     res=/var/lib/vaultwarden-backup/last-result.env
@@ -279,20 +304,71 @@ summary() {
   echo "本工具只做本机检查，无法证明公网实际可达性；云服务器还要核对服务商控制台的安全组。"
 }
 
-case ${1:-full} in
-  full)
-    check_ports
-    check_docker
+checkup_actions() {
+  local choice i choices
+  ((${#FIX_IDS[@]})) || return 0
+  echo
+  choice=$(read_default_choice '打开按项处理菜单？[y/N] ' n 'y Y yes Yes YES n N no No NO') || return 0
+  [[ ${choice,,} == y || ${choice,,} == yes ]] || return 0
+  while ((${#FIX_IDS[@]})); do
+    echo
+    echo '可处理项目：'
+    choices=0
+    for i in "${!FIX_IDS[@]}"; do
+      printf '  [%d] %s\n' "$((i + 1))" "${FIX_LABELS[$i]}"
+      choices+=" $((i + 1))"
+    done
+    echo '  [0] 返回管理台'
+    choice=$(read_default_choice '请选择要处理的项目：[0] ' 0 "$choices") || return 0
+    [[ $choice == 0 ]] && return 0
+    run_checkup_action "${FIX_IDS[$((choice - 1))]}" || true
+    refresh_checkup_actions
+  done
+  log_info '没有其他可在此菜单处理的项目。'
+}
+
+run_checkup_action() {
+  case $1 in
+    ssh-x11) bash "$VH_DIR/vh-ssh.sh" x11-off ;;
+    fail2ban) bash "$VH_DIR/vh-fail2ban.sh" setup ;;
+    sysctl) bash "$VH_DIR/vh-system.sh" sysctl ;;
+    vw-signups) bash "$VH_DIR/vh-vaultwarden.sh" signups-off ;;
+    vw-admin) bash "$VH_DIR/vh-vaultwarden.sh" admin-off ;;
+    vw-domain) bash "$VH_DIR/vh-vaultwarden.sh" domain-set ;;
+    vw-permissions) bash "$VH_DIR/vh-vaultwarden.sh" permissions ;;
+  esac
+}
+
+refresh_checkup_actions() {
+  local checkup_refresh=1 N_OK=0 N_WARN=0 N_BAD=0
+  FIX_IDS=() FIX_LABELS=()
+  {
     check_ssh
     check_f2b
     check_system
-    check_panel
     check_vw
-    summary
-    ;;
-  ports) check_ports ;;
-  docker) check_docker ;;
-  ssh) check_ssh ;;
-  *) die "未知参数：$1" ;;
-esac
-exit 0
+  } >/dev/null
+}
+
+full_checkup() {
+  N_OK=0 N_WARN=0 N_BAD=0 FIX_IDS=() FIX_LABELS=()
+  check_ports
+  check_docker
+  check_ssh
+  check_f2b
+  check_system
+  check_panel
+  check_vw
+  summary
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  case ${1:-full} in
+    full) full_checkup ;;
+    interactive) need_root; full_checkup; checkup_actions ;;
+    ports) check_ports ;;
+    docker) check_docker ;;
+    ssh) check_ssh ;;
+    *) die "未知参数：$1" ;;
+  esac
+fi

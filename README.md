@@ -10,7 +10,7 @@
 ![Panel](https://img.shields.io/badge/panel-1Panel-1677ff)
 ![SSH](https://img.shields.io/badge/ssh-password%20%7C%20key%20%7C%20TOTP-16a34a)
 ![Protection](https://img.shields.io/badge/protection-Fail2Ban-dc2626)
-![Version](https://img.shields.io/badge/version-0.5.1-blue)
+![Version](https://img.shields.io/badge/version-0.6.0-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/actions/workflows/ci.yml/badge.svg)
 
@@ -22,11 +22,11 @@
 
 ## 项目简介
 
-`vhm` 用来加固已运行的 Vaultwarden 和它所在的 VPS。先做一次只读体检，看看哪些端口对外开放、SSH 怎么验证登录、Fail2Ban 是否运行，再按结果调整 SSH、防火墙和 Vaultwarden 设置。改 SSH 端口或登录方式时，向导会先备份配置并启用自动回滚保护。
+`vhm` 用来加固已运行的 Vaultwarden 和它所在的 VPS。先做一次只读体检，看看哪些端口对外开放、SSH 怎么验证登录、Fail2Ban 是否运行；体检结束后可逐项打开相应向导处理可管理的问题。改 SSH 端口或登录方式时，向导会先备份配置并启用自动回滚保护。
 
-1Panel 继续负责部署、域名、HTTPS 和反向代理；`vhm` 负责安全加固；兄弟项目 [vaultwarden-backup-manager](https://github.com/OmenTwwnmfm/vaultwarden-backup-manager)（`vbm`）负责备份与恢复。安装了 `vbm` 时，`vhm` 在修改 Vaultwarden 设置之前会先调用它备份。
+1Panel 继续负责部署、HTTPS 证书和反向代理；`vhm` 负责安全加固和 Vaultwarden 应用设置；兄弟项目 [vaultwarden-backup-manager](https://github.com/OmenTwwnmfm/vaultwarden-backup-manager)（`vbm`）负责备份与恢复。安装了 `vbm` 时，`vhm` 在修改 Vaultwarden 设置之前会先调用它备份。
 
-**当前版本：[`v0.5.1`](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/releases/tag/v0.5.1)。** 启动和 `[27]` 检查源码更新时，先显示当前版本、目标版本和更新内容，输入 `yes` 才更新。历次变更见[更新日志](CHANGELOG.md)。
+**当前版本：[`v0.6.0`](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/releases/tag/v0.6.0)。** 启动和 `[27]` 检查源码更新时，先显示当前版本、目标版本和更新内容，输入 `yes` 才更新。历次变更见[更新日志](CHANGELOG.md)。
 
 ## 快速开始
 
@@ -39,8 +39,8 @@ sudo bash ./run.sh
 ```
 
 1. **首次配置：** 选 `[01]` 检查依赖并识别 Vaultwarden 实例。
-2. **做一次体检：** 选 `[02]`，或在终端运行 `sudo vhm checkup`。这一步是只读的，也可以在首次配置前运行。
-3. **按结果处理：** 优先看「危险」项，再选择 `[06]` 配置 SSH、`[15]` 管理防火墙或 `[16]` 启用 Fail2Ban。还没有普通账号时，可在 `[06]` 确认创建。Vaultwarden 注册、后台及安全选项见 `[19]`、`[20]`、`[22]`。完整顺序见[快速开始指南](docs/快速开始.md)。
+2. **做一次体检：** 选 `[02]`，先看「注意」与「危险」。只想看报告时，可运行 `sudo vhm checkup`，不会进入处理菜单。
+3. **按结果处理：** `[02]` 有可处理项时会询问是否打开菜单。选中一项后按向导确认，处理后自动刷新待处理列表。完整顺序见[快速开始指南](docs/快速开始.md)。
 
 > **修改 SSH 前先打开 VPS 服务商的 VNC 控制台，并保留当前 SSH 会话。** 修改后用新连接验证成功，再回原窗口确认。
 
@@ -57,7 +57,7 @@ sudo bash ./run.sh
 | 01 · 快速操作 | `[01]` 首次配置 / 识别 Vaultwarden 实例　`[02]` VPS 安全体检 |
 | 02 · SSH 登录安全 | `[03]` SSH 状态　`[04]` 管理登录密钥　`[05]` 修改 SSH 端口　`[06]` 按账号配置登录、sudo 和 root SSH　`[07]` 2FA 管理　`[08]` 登录记录 |
 | 03 · 1Panel 面板 | `[09]` 面板状态 `[10]` 修改面板端口 `[11]` 修改用户名 / 密码 `[12]` 切换监听地址 `[13]` 启动 / 停止 / 重启 `[14]` 应急重置 |
-| 04 · 防火墙 | `[15]` 规则列表 / 添加 / 删除（1Panel iptables 与 UFW） |
+| 04 · 防火墙 | `[15]` 规则列表 / 添加 / 删除（1Panel iptables 与 UFW；nftables 只读展示） |
 | 05 · Fail2Ban | `[16]` 安装 / 修改 SSH 防护配置　`[17]` 状态、封禁列表、解封 IP |
 | 06 · Vaultwarden | `[18]` 状态总览　`[19]` 开启 / 关闭注册　`[20]` 后台 ADMIN　`[21]` 用户列表　`[22]` 安全选项 |
 | 07 · 系统加固 | `[23]` 自动安全更新　`[24]` 内核网络参数加固 |
@@ -70,13 +70,13 @@ sudo bash ./run.sh
 | 系统 | Ubuntu / Debian，使用 systemd 管理服务与回滚保护 |
 | 权限 | root 或可使用 `sudo` 的账号；项目目录需由 root 所有、普通用户不可写 |
 | Vaultwarden | 主要面向 1Panel 应用商店的 Docker 部署；通过容器 `/data` 挂载识别实例，用户列表读取 SQLite |
-| 1Panel 和防火墙 | 面板管理通过 1Panel v2 的 `1pctl`；`[15]` 支持 1Panel 的 iptables 规则和 UFW |
+| 1Panel 和防火墙 | 面板管理通过 1Panel v2 的 `1pctl`；`[15]` 可管理 1Panel iptables 和 UFW 规则，并只读识别 nftables |
 
 没有识别到 Vaultwarden 实例时，仍可使用 SSH、防火墙、Fail2Ban 与系统体检。修改范围与恢复方式见[安全与影响说明](docs/安全与影响说明.md)。
 
 ## 操作确认输入
 
-需要确认的操作会先显示改动内容。输入 `yes`、`YES` 或 `Yes` 均可继续；其他输入取消。体检、状态和登录记录等只读操作不需要确认。
+填写端口、IP、时间或菜单选项等字段时，格式错误会提示并重新询问该字段，保留前面填好的值。需要确认的操作会先显示改动内容，输入 `yes`（不区分大小写）才继续；其他输入仍会取消，或在防锁死确认阶段回滚。查看体检报告、状态和登录记录不需要确认。
 
 ## 功能特点
 
@@ -84,27 +84,28 @@ sudo bash ./run.sh
 
 `[02]` 一次检查整台 VPS，结果按 **正常 / 注意 / 危险** 标出，每项附一句处理建议：
 
-- **端口与防火墙**：识别 1Panel 管理的防火墙（iptables / nftables）以及 ufw、firewalld；列出哪些端口对所有 IP 开放、哪些只对指定 IP 放行。体检本身只读，规则在 1Panel 或 `[15]` 中修改。
+- **端口与防火墙**：识别 1Panel 管理的防火墙（iptables / nftables）以及 UFW、firewalld。能判断时列出端口的放行范围，无法确认的端口另列在「放行范围无法判断」中。
 - **Docker 绕过防火墙**：容器端口发布在 `0.0.0.0` 时，外网可以绕过 OpenResty 和主机防火墙直接访问。体检会标红并实测访问；检测到 1Panel v2 的 Docker 端口访问控制时降为提示。
 - **SSH**：端口、密码登录、2FA、`authorized_keys` 权限、系统时间同步。
 - **Fail2Ban**：是否安装、运行、有 sshd 防护，当前封禁多少 IP。
 - **系统**：root 以外 UID 为 0 的账户、sudo 用户、自动安全更新、内核网络参数、是否需要重启。
 - **1Panel**：面板服务、面板端口是否对所有 IP 放行、是否为默认端口、安全入口、面板 HTTPS。
-- **Vaultwarden**：开放注册、后台状态与令牌类型、`DOMAIN` 是否 https、数据目录权限、vbm 最近一次备份结果。
+- **Vaultwarden**：开放注册、后台状态与令牌类型、`DOMAIN` 是否为有效的 HTTPS 地址、数据目录权限、vbm 最近一次备份结果。
 
-体检只做本机检查，无法证明公网实际可达性；云服务器还要核对服务商的安全组。
+可在体检后的菜单关闭 SSH 的 X11 转发、安装或配置 Fail2Ban、应用建议的内核参数，以及关闭 Vaultwarden 的开放注册和后台、设置 `DOMAIN`、收紧数据目录权限。每项都需单独确认；体检只做本机检查，云服务器还要核对服务商的安全组。
 
 ### 防火墙管理与同步
 
-- [15] 检测当前后端并写入同一个规则体系。1Panel iptables 模式更新 1PANEL_BASIC 链并写入 1Panel 启动时读取的 firewall rules 文件；UFW 模式通过 ufw 命令写入其持久规则。
+- `[15]` 检测当前后端。1Panel iptables 模式更新 `1PANEL_BASIC` 链并保存到 1Panel 的规则文件；UFW 模式通过 `ufw` 命令写入其持久规则。
 - 规则包含动作、地址族、TCP/UDP、端口和来源 IPv4/IPv6/CIDR。规则立即生效并显示在 1Panel 防火墙页面，重启后仍保留。
+- 检测到 nftables 时，`[15]` 显示实时规则集，可刷新。增删规则请在 1Panel 或系统的 nftables 管理端操作。
 - 可在 `[25]` 撤销规则改动。UFW 无法确认删除规则的原位置时会停止并提示人工处理，详见[使用手册](docs/使用手册.md#5-防火墙与-docker)。
 
 ### SSH 登录方式与 2FA
 
 - `[06]` 先选 root 或普通用户。输入普通用户名后，如果系统没有这个账号，可以输入 `yes` 创建，并用系统 `passwd` 设置密码。创建的账号没有自动授予的 sudo 权限，原有 SSH 规则保留到你另行选择并应用登录方式。
 - 为选中的账号设置密码登录（不建议）、密钥登录、密码 + TOTP 或密钥 + TOTP。每个用户独立配置，其他账号保留原认证方式。
-- 普通用户子菜单的 `[7]` 可在确认后授予需要账户密码的完整 sudo 管理权限。`[8]` 可保留现有认证方式，在两个新 SSH 会话中验证 sudo，再保留关闭 root SSH 的设置。两项可独立使用；使用 `[25]` 撤销时，先恢复依赖这项授权的登录变更。详见[使用手册](docs/使用手册.md#46-授予-sudo-与关闭-root-ssh)。
+- 普通用户子菜单的 `[7]` 可在确认后授予需要账户密码的完整 sudo 管理权限。`[8]` 要求在切换前后分别新建普通用户 SSH 连接，直接运行向导给出的 sudo 验证命令，再回原窗口确认。关闭后只禁止 root 建立新的 SSH 连接，当前 root 会话会保留。两项可独立使用；使用 `[25]` 撤销时，先恢复依赖这项授权的登录变更。详见[使用手册](docs/使用手册.md#46-授予-sudo-与关闭-root-ssh)。
 - 普通用户子菜单的 `[6]` 是可选的管理员方案：SSH 必须通过公钥、账户密码和 TOTP；新会话中验证 `sudo` 可用后才关闭 root SSH，再用最终配置建立新连接确认。它要求用户已有标准 sudo 管理授权，可先用 `[7]` 授予。
 - 该方案的每次新 sudo 提权调用都重新验证账户密码和 TOTP，`timestamp_timeout=0` 关闭缓存。已打开的 root shell、root 权限程序和 vhm 菜单内的操作不会逐条重新认证；需要每条命令都受控时，还需单独设计 sudo 命令授权范围。
 - 使用 `libpam-google-authenticator`，支持 Google Authenticator、Microsoft Authenticator、2FAS 等任意 TOTP 验证器。
@@ -152,18 +153,20 @@ sudo bash ./run.sh
 - **后台 ADMIN**：开启时自动生成随机密码（只显示一次）或自己输入，`config.json` 中只保存 argon2id 哈希；不用时可一键关闭。
 - **用户列表**：邮箱、注册时间、最近活动、是否开启两步验证、是否被禁用。只读打开 SQLite，不修改数据库。
 - **安全选项**：密码提示、登录页显示提示、Send、紧急访问、可创建组织的用户、图标服务，支持一键推荐设置。
+- **`[22] → [8]` DOMAIN**：查看生效值和来源，设置公开的 HTTPS 地址，或移除 `config.json` 的 `domain` 覆盖，恢复环境变量或默认值。DNS、证书和反向代理需另行配置。
+- **`[22] → [9]` 数据目录权限**：预览并移除数据目录及已知敏感直接子项的组和其他用户权限。不会递归或改变属主；可在 `[25]` 恢复。
 - 设置写入数据目录的 `config.json`，与在 `/admin` 页面保存的效果相同。它优先于 1Panel 应用参数，且 1Panel 升级或重建应用时不会被覆盖。`[18]` 显示每项的实际生效值和来源。
 
 ### 修改前自动备份
 
-每次修改 Vaultwarden 设置：
+每次修改 Vaultwarden 应用设置：
 
 1. 先调用 vbm 做一次完整备份（Vaultwarden 会短暂停止）。本地校验、服务恢复、远端核验全部通过才继续；vbm 正在执行定时备份时直接放弃，不会修改。
 2. 修改期间持有 vbm 的锁，避免定时备份在重启容器时介入。
 3. 保存原 `config.json` → 原子写入（权限 `600`）→ 重启容器 → 等待健康检查（最长 120 秒）。
 4. 健康检查失败自动恢复原 `config.json` 并再次重启。
 
-未安装 vbm 时会额外要求确认，并仍保存修改前的 `config.json` 供回滚。
+未安装 vbm 时会额外要求确认，并仍保存修改前的 `config.json` 供回滚。收紧数据目录权限同样先走备份流程，但记录的是修改前的权限；健康检查失败时恢复原权限。
 
 ### 系统加固
 
@@ -214,6 +217,8 @@ sudo bash ./run.sh
 **启用 2FA 后登录被拒怎么办？** 先确认系统时间已同步，再尝试用应急码登录。仍不行就在保护时间内什么都不做，等待自动回滚；或通过 VNC 登录，用 `vhm changes` 查看变更 ID 后执行 `vhm rollback <变更ID>`。
 
 **为什么 root 选「密钥 + TOTP」后 `PermitRootLogin` 是 `yes`？** OpenSSH 的 `prohibit-password` 也会禁止 root 通过键盘交互输入动态口令。这个模式用 `AuthenticationMethods` 强制先过密钥、再过 TOTP，并关闭 SSH 密码认证。切回 root 的纯密钥模式会使用 `prohibit-password`；给普通用户设置 TOTP 不会改变 root 的登录规则。
+
+**`[7]` 提示检测到 sudo-rs，或无法确认 PAM？** 授权被预检拒绝时，请保留 root 会话，核对当前的 sudo 实现和普通用户已有的权限。`[8]` 需要能独立确认已有的 sudo 管理权限。排查步骤见[使用手册](docs/使用手册.md#46-授予-sudo-与关闭-root-ssh)。
 
 **1Panel「SSH 管理」显示的值和实际不一致？** `[06]` 按用户设置 SSH 登录方式，面板显示的全局值不一定适用于某个用户。通过 `[03]` 查看已配置的账号和对应模式，修改后再用新连接验证。
 

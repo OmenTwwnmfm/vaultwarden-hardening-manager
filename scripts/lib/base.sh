@@ -102,6 +102,58 @@ read_default() { # read_default 提示 默认值
   printf '%s' "${value:-$2}"
 }
 
+read_choice() { # read_choice 提示 "允许的选项"；输入无效时留在当前步骤
+  local prompt=$1 choices=$2 value
+  while :; do
+    read -r -p "$prompt" value || return 1
+    if [[ $value != *[[:space:]]* && " $choices " == *" $value "* ]]; then
+      printf '%s\n' "$value"
+      return 0
+    fi
+    log_err "输入无效，请从以下选项中选择：$choices"
+  done
+}
+
+read_default_choice() { # read_default_choice 提示 默认值 "允许的选项"；空输入使用默认值
+  local prompt=$1 default=$2 choices=$3 value
+  while :; do
+    read -r -p "$prompt" value || return 1
+    value=${value:-$default}
+    if [[ $value != *[[:space:]]* && " $choices " == *" $value "* ]]; then
+      printf '%s\n' "$value"
+      return 0
+    fi
+    log_err "输入无效，请从以下选项中选择：$choices"
+  done
+}
+
+read_validated() { # read_validated 提示 变量名 校验函数 无效提示 [校验函数参数...]
+  local prompt=$1 output=$2 validator=$3 error=$4 candidate
+  shift 4
+  while :; do
+    read -r -p "$prompt" candidate || return 1
+    if "$validator" "$candidate" "$@"; then
+      printf -v "$output" '%s' "$candidate"
+      return 0
+    fi
+    log_err "$error"
+  done
+}
+
+read_default_validated() { # read_default_validated 提示 默认值 校验函数 无效提示 [校验参数...]
+  local prompt=$1 default=$2 validator=$3 error=$4 value
+  shift 4
+  while :; do
+    read -r -p "$prompt [$default]: " value || return 1
+    value=${value:-$default}
+    if "$validator" "$value" "$@"; then
+      printf '%s\n' "$value"
+      return 0
+    fi
+    log_err "$error"
+  done
+}
+
 # 风险确认：只有 yes（不区分大小写）才继续。
 # - VH_ASSUME_YES=1：直接通过（仅供内部/测试使用）
 # - 终端：提示后读取一行

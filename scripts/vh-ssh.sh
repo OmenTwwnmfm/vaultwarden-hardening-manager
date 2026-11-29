@@ -216,11 +216,11 @@ add_key() {
 
 del_key() {
   load_keys
-  local n i cur
+  local n i cur choices=0
   ((${#KEY_FP[@]} > 0)) || { log_warn "没有可删除的密钥"; return 0; }
-  read -r -p "输入要删除的序号（回车取消）: " n || return 0
-  [[ -n $n ]] || return 0
-  [[ $n =~ ^[0-9]+$ ]] && ((n >= 1 && n <= ${#KEY_FP[@]})) || { log_err "无效序号"; return 1; }
+  for ((i = 1; i <= ${#KEY_FP[@]}; i++)); do choices+=" $i"; done
+  n=$(read_default_choice "输入要删除的序号（回车取消）: " 0 "$choices") || return 0
+  [[ $n != 0 ]] || return 0
   i=$((n - 1))
   if ((${#KEY_FP[@]} == 1)); then
     log_err "这是唯一的登录密钥，删除后将无法登录，已拒绝"
@@ -250,11 +250,11 @@ keys_menu() {
     echo
     echo "  [1] 添加密钥   [2] 删除密钥   [0] 返回"
     local c
-    read -r -p "请选择：" c || return 0
+    c=$(read_choice "请选择：" '0 1 2') || return 0
     case $c in
       1) add_key ;;
       2) del_key ;;
-      *) return 0 ;;
+      0) return 0 ;;
     esac
   done
 }
@@ -346,19 +346,21 @@ auth_log() { # auth_log 天数：输出 sshd 日志行
 
 show_logins() {
   local days log
-  days=$(read_default "统计最近多少天" 7)
-  [[ $days =~ ^[0-9]+$ ]] || days=7
-  log=$(auth_log "$days")
+  days=$(read_default_validated "统计最近多少天（1–365）" 7 valid_login_days '请输入 1–365 之间的天数') || return 0
+  days=$((10#$days))
+  log=$(auth_log "$days") || log=""
   title "最近 $days 天成功登录（最多 15 条）"
   grep -E 'Accepted (publickey|password|keyboard-interactive/pam)' <<<"$log" |
-    sed -nE 's/^([^ ]+).*Accepted ([^ ]+) for ([^ ]+) from ([^ ]+) port.*/  \1  \3  \4  \2/p' | tail -n 15
+    sed -nE 's/^([^ ]+).*Accepted ([^ ]+) for ([^ ]+) from ([^ ]+) port.*/  \1  \3  \4  \2/p' | tail -n 15 || true
   title "失败来源 IP 排行（最多 15 个）"
   grep -E 'Failed (password|publickey|keyboard-interactive)|Invalid user|authentication failure|Connection closed by (authenticating|invalid) user|maximum authentication attempts' <<<"$log" |
-    grep -Eo '([0-9]{1,3}\.){3}[0-9]{1,3}|[0-9a-f]*:[0-9a-f:]+:[0-9a-f]+' | sort | uniq -c | sort -rn | head -n 15 |
-    awk '{ printf "  %6d 次  %s\n", $1, $2 }'
+    grep -Eo '([0-9]{1,3}\.){3}[0-9]{1,3}|[0-9a-f]*:[0-9a-f:]+:[0-9a-f]+' | sort | uniq -c | sort -rn |
+    awk 'NR <= 15 { printf "  %6d 次  %s\n", $1, $2 }' || true
   echo
   echo "提示：经常成功登录的固定 IP 可以加入 Fail2Ban 白名单（[16]）。"
 }
+
+valid_login_days() { [[ $1 =~ ^[0-9]{1,3}$ ]] && ((10#$1 >= 1 && 10#$1 <= 365)); }
 
 # ---------- 端口 ----------
 # 防火墙放行检查（port_allowed / wait_port_allowed）在 vh-common.sh 中，与 1Panel 面板端口共用
@@ -416,15 +418,21 @@ change_port() {
   current_ports=$(effective_ports) || { log_err "无法读取当前 SSH 生效端口：$(sshd_eff_err)"; return 1; }
   mapfile -t cur <<<"$current_ports"
   echo "当前端口：${cur[*]}"
-  read -r -p "新端口（1024-65535，回车取消）: " new || return 0
-  [[ -n $new ]] || return 0
-  [[ $new =~ ^[0-9]{1,5}$ ]] && ((10#$new >= 1024 && 10#$new <= 65535)) || { log_err "端口需在 1024-65535 之间"; return 1; }
-  new=$((10#$new))
-  for p in "${cur[@]}"; do [[ $p == "$new" ]] && { log_info "端口未变化"; return 0; }; done
-  if [[ -n $(ss -ltnH "sport = :$new" 2>/dev/null) ]]; then
-    log_err "端口 $new 已被其他程序占用"
-    return 1
-  fi
+  while :; do
+    read -r -p "新端口（1024-65535，回车取消）: " new || return 0
+    [[ -n $new ]] || return 0
+    if [[ ! $new =~ ^[0-9]{1,5}$ ]] || ((10#$new < 1024 || 10#$new > 65535)); then
+      log_err "端口需在 1024-65535 之间，请重新输入"
+      continue
+    fi
+    new=$((10#$new))
+    for p in "${cur[@]}"; do [[ $p == "$new" ]] && { log_info "端口未变化"; return 0; }; done
+    if [[ -n $(ss -ltnH "sport = :$new" 2>/dev/null) ]]; then
+      log_err "端口 $new 已被其他程序占用，请重新输入"
+      continue
+    fi
+    break
+  done
   others=$(grep -lisE '^[[:space:]]*Port[[:space:]=]' "$(dirname "$SSHD_DROPIN")"/*.conf 2>/dev/null | grep -vF "$SSHD_DROPIN" || true)
   [[ -n $others ]] && log_warn "以下文件也设置了 Port；如果旧端口不能关闭，本次会回滚：$others"
   wait_port_allowed "$new" || { log_info "已取消"; return 0; }
@@ -462,6 +470,54 @@ change_port() {
   fi
   guard_confirm || return 1
   log_ok "SSH 端口已改为 $new。验证旧端口不再监听后，可删除原防火墙规则"
+}
+
+disable_x11_forwarding() {
+  local current user test_user port host root_eff
+  local -a connection
+  title "关闭 SSH X11 转发"
+  user=$(ssh_login_user || access_user || echo root)
+  current=$(ssh_x11_value "$user") || current=""
+  if [[ $current == no ]]; then
+    log_ok "$user 的 X11Forwarding 已关闭"
+    return 0
+  fi
+  if [[ $current != yes ]]; then
+    log_err "无法确认 $user 的 X11Forwarding 生效值，未修改 SSH 配置"
+    return 1
+  fi
+  test_user=$user
+  if [[ $user == root ]]; then
+    root_eff=$(sshd_eff_for root) || return 1
+    if grep -Fxq 'permitrootlogin no' <<<"$root_eff"; then
+      test_user=$(access_user) || { log_err "root 已禁止新登录，请从可登录 SSH 的普通管理员会话中操作"; return 1; }
+    fi
+  fi
+  read -r -a connection <<<"${SSH_CONNECTION:-}"
+  port=${connection[3]:-$(cur_ports | head -n1)}
+  host=$(server_ip)
+  if [[ ! $port =~ ^[0-9]{1,5}$ || ! $host =~ ^[0-9a-fA-F:.]+$ ]] || ((10#$port < 1 || 10#$port > 65535)); then
+    log_err "无法确定用于验证的新 SSH 连接地址，请从 SSH 会话中操作"
+    return 1
+  fi
+  echo "$user 当前生效值：$current"
+  echo "将在 vhm 的全局 SSH 配置中设置 X11Forwarding no，核对 $user 的生效值；其他 Match 规则可以单独设定。"
+  confirm_yes "关闭 X11 转发？修改后需在新的 SSH 窗口验证登录" || return 0
+  change_begin "关闭 SSH X11 转发" sshd
+  if ! change_track "$SSHD_CONFIG" || ! change_track "$SSHD_DROPIN"; then
+    log_err "无法保存修改前的 SSH 配置，未修改"
+    change_status rolled_back
+    return 1
+  fi
+  guard_start || return 1
+  if ! { ensure_include && dropin_set X11Forwarding no && [[ $(ssh_x11_value "$user") == no ]]; }; then
+    log_err "无法安全设置 X11Forwarding，正在恢复"
+    guard_abort
+    return 1
+  fi
+  test_ssh_change "ssh -o ControlMaster=no -o ControlPath=none -p $port $test_user@$host" || return 1
+  guard_confirm || return 1
+  log_ok "X11 转发已关闭（变更 $CHG_ID，可在 [25] 回滚）"
 }
 
 # ---------- 2FA ----------
@@ -763,7 +819,7 @@ tfa_legacy_manage() {
   echo "  [4] 关闭 2FA"
   echo "  [0] 返回"
   local c
-  read -r -p "请选择：" c || return 0
+  c=$(read_choice "请选择：" '0 1 2 3 4') || return 0
   case $c in
     1) tfa_qr ;;
     2) tfa_rebind ;;
@@ -777,6 +833,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     status) show_status ;;
     keys) need_root; with_lock keys_menu ;;
     port) need_root; with_lock change_port ;;
+    x11-off) need_root; with_lock disable_x11_forwarding ;;
     2fa-enable | auth-mode) need_root; with_lock auth_mode_menu ;;
     2fa-manage) need_root; with_lock tfa_manage ;;
     logins) show_logins ;;

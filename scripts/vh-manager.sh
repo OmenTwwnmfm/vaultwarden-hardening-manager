@@ -191,7 +191,7 @@ sep()
 sections = [
     ("01 · 快速操作", [
         "[01] 首次配置 / 识别 Vaultwarden 实例",
-        "[02] VPS 安全体检（含 Docker 端口暴露）"]),
+        "[02] VPS 安全体检（含 Docker，可按项处理）"]),
     ("02 · SSH 登录安全", [
         "[03] SSH 状态（端口、登录方式、2FA、当前会话）",
         "[04] 管理登录密钥（列出 / 添加 / 删除）",
@@ -207,7 +207,7 @@ sections = [
         "[13] 启动 / 停止 / 重启 1Panel",
         "[14] 应急重置（安全入口、授权 IP、两步验证等）"]),
     ("04 · 防火墙（与 1Panel 同步）", [
-        "[15] 规则列表 / 添加 / 删除（支持 1Panel iptables 与 UFW）"]),
+        "[15] 防火墙规则（iptables / UFW；nftables 只读）"]),
     ("05 · Fail2Ban", [
         "[16] 安装 / 修改 SSH 防护配置（端口自动同步）",
         "[17] 状态、封禁列表、解封 IP"]),
@@ -216,7 +216,7 @@ sections = [
         "[19] 开启 / 关闭注册",
         "[20] 后台 ADMIN（开启 / 更换令牌 / 关闭）",
         "[21] 用户列表",
-        "[22] 安全选项（密码提示、Send、紧急访问等）"]),
+        "[22] 安全选项（含 DOMAIN 与数据目录权限）"]),
     ("07 · 系统加固", [
         "[23] 自动安全更新",
         "[24] 内核网络参数加固"]),
@@ -244,7 +244,7 @@ while true; do
   case "$c" in
     0 | 00) exit 0 ;;
     01 | 1) first_setup ;;
-    02 | 2) run vh-checkup.sh full ;;
+    02 | 2) run vh-checkup.sh interactive ;;
     03 | 3) run vh-ssh.sh status ;;
     04 | 4) run vh-ssh.sh keys ;;
     05 | 5) run vh-ssh.sh port ;;

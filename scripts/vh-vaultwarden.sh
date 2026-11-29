@@ -26,7 +26,7 @@ show_status() {
   printf '  %-16s %s\n' "容器" "$VW_CONTAINER（$health）"
   printf '  %-16s %s\n' "数据目录" "$VW_DATA_DIR"
   printf '  %-16s %s\n' "版本" "$(vw_version)"
-  printf '  %-16s %s\n' "DOMAIN" "$(vw_eff domain DOMAIN 未设置)"
+  printf '  %-16s %s\n' "DOMAIN" "$(vw_domain_display "$(vw_eff domain DOMAIN "")")"
   printf '  %-16s %s（来源：%s）\n' "开放注册" "$(onoff "$(vw_eff signups_allowed SIGNUPS_ALLOWED true)")" "$(vw_src signups_allowed SIGNUPS_ALLOWED)"
   printf '  %-16s %s（来源：%s）\n' "邀请注册" "$(onoff "$(vw_eff invitations_allowed INVITATIONS_ALLOWED true)")" "$(vw_src invitations_allowed INVITATIONS_ALLOWED)"
   local adm
@@ -64,18 +64,32 @@ toggle_signups() {
   echo "  [1] 开启开放注册   [2] 关闭开放注册"
   echo "  [3] 开启邀请注册   [4] 关闭邀请注册   [0] 返回"
   local c key desc
-  read -r -p "请选择：" c || return 0
+  c=$(read_choice "请选择：" '0 1 2 3 4') || return 0
   case $c in
     1) key=signups_allowed want=true desc="开启开放注册" ;;
     2) key=signups_allowed want=false desc="关闭开放注册" ;;
     3) key=invitations_allowed want=true desc="开启邀请注册" ;;
     4) key=invitations_allowed want=false desc="关闭邀请注册" ;;
-    *) return 0 ;;
+    0) return 0 ;;
   esac
+  set_signups_option "$key" "$want" "$desc"
+}
+
+set_signups_option() {
+  local key=$1 want=$2 desc=$3
   [[ $key == signups_allowed && $want == true ]] &&
     log_warn "开启后任何能访问域名的人都可以注册账号。建议注册完自己的账号后立即关闭"
   confirm_yes "$desc？修改前会调用 vbm 备份，之后重启 Vaultwarden" || return 0
   vw_apply "$desc" "$(printf '%s\t%s' "$key" "$want")"
+}
+
+signups_off() {
+  need_instance
+  if [[ $(vw_eff signups_allowed SIGNUPS_ALLOWED true) == false ]]; then
+    log_ok "开放注册已关闭"
+    return 0
+  fi
+  set_signups_option signups_allowed false "关闭开放注册"
 }
 
 # ---------- 后台 ADMIN ----------
@@ -96,14 +110,22 @@ set_admin_token() {
   ensure_argon2 || return 1
   local mode pw pw2 hash
   echo "  [1] 自动生成随机密码（推荐）   [2] 自己输入密码"
-  read -r -p "请选择 [1]：" mode || return 0
-  if [[ ${mode:-1} == 2 ]]; then
-    read -r -s -p "输入后台密码（至少 12 位）：" pw || return 0
-    echo
-    read -r -s -p "再输入一次：" pw2 || return 0
-    echo
-    [[ $pw == "$pw2" ]] || { log_err "两次输入不一致"; return 1; }
-    ((${#pw} >= 12)) || { log_err "密码太短"; return 1; }
+  while :; do
+    read -r -p "请选择 [1]：" mode || return 0
+    mode=${mode:-1}
+    [[ $mode == 1 || $mode == 2 ]] && break
+    log_err "请输入 1 或 2"
+  done
+  if [[ $mode == 2 ]]; then
+    while :; do
+      read -r -s -p "输入后台密码（至少 12 位）：" pw || return 0
+      echo
+      read -r -s -p "再输入一次：" pw2 || return 0
+      echo
+      if [[ $pw != "$pw2" ]]; then log_err "两次输入不一致，请重新输入"; continue; fi
+      if ((${#pw} < 12)); then log_err "密码太短，请重新输入至少 12 位的密码"; continue; fi
+      break
+    done
   else
     pw=$(head -c 24 /dev/urandom | base64 | tr -d '/+=\n' | head -c 28)
   fi
@@ -121,6 +143,11 @@ set_admin_token() {
 }
 
 disable_admin() {
+  need_instance
+  if [[ $(vw_admin_state) == off ]]; then
+    log_ok "后台 /admin 已关闭"
+    return 0
+  fi
   log_info "关闭后 /admin 页面不可访问；以后需要时可在这里重新开启"
   confirm_yes "关闭后台 /admin？修改前会调用 vbm 备份，之后重启 Vaultwarden" || return 0
   # 空字符串会覆盖 1Panel 应用参数中的 ADMIN_TOKEN，使后台保持关闭
@@ -140,16 +167,17 @@ admin_menu() {
   esac
   local domain
   domain=$(vw_eff domain DOMAIN "")
-  [[ -n $domain ]] && echo "后台地址：${domain%/}/admin"
+  if vw_domain_validate "$domain" >/dev/null 2>&1; then echo "后台地址：${domain%/}/admin"; fi
   echo
   echo "  [1] 开启后台 / 更换密码"
   echo "  [2] 关闭后台"
   echo "  [0] 返回"
   local c
-  read -r -p "请选择：" c || return 0
+  c=$(read_choice "请选择：" '0 1 2') || return 0
   case $c in
     1) set_admin_token ;;
     2) disable_admin ;;
+    0) return 0 ;;
   esac
   echo
   echo "建议：在 1Panel 网站的反向代理中只允许你的 IP 访问 /admin，不用时关闭后台。"
@@ -193,6 +221,99 @@ PY
 }
 
 # ---------- 安全选项 ----------
+prompt_domain_set() {
+  local value
+  echo "请输入已配置 HTTPS 的 Vaultwarden 公开地址。修改 DOMAIN 不会设置 DNS、证书或反向代理。"
+  while true; do
+    IFS= read -r -p "输入 HTTPS DOMAIN（留空取消）：" value || return 0
+    [[ -n $value ]] || return 0
+    if vw_domain_validate "$value"; then break; fi
+  done
+  confirm_yes "将 Vaultwarden DOMAIN 设置为 $value？修改前会调用 vbm 备份，之后重启 Vaultwarden" || return 0
+  vw_domain_set "$value"
+}
+
+domain_set_from_checkup() {
+  need_instance
+  title "设置 Vaultwarden DOMAIN"
+  printf '当前生效值：%s\n' "$(vw_domain_display "$(vw_eff domain DOMAIN "")")"
+  prompt_domain_set
+}
+
+domain_menu() {
+  need_instance
+  local cur src choice fallback
+  cur=$(vw_eff domain DOMAIN "")
+  src=$(vw_src domain DOMAIN)
+  title "Vaultwarden DOMAIN"
+  printf '当前生效值：%s\n来源：%s\n' "$(vw_domain_display "$cur")" "$src"
+  echo "DOMAIN 应为公开访问 Vaultwarden 的 HTTPS 基础地址，例如 https://vault.example.com。"
+  echo "可带非根路径；不要填写账号、密码、查询参数或片段。"
+  echo
+  echo "  [1] 设置 / 修改 DOMAIN"
+  echo "  [2] 移除 config.json 覆盖，恢复 1Panel 环境变量 / 默认值"
+  echo "  [0] 返回"
+  while true; do
+    choice=$(read_default_choice "请选择：[0] " 0 '0 1 2') || return 0
+    case ${choice:-0} in
+      0) return 0 ;;
+      1) prompt_domain_set; return $? ;;
+      2)
+        if [[ $src != config.json ]]; then
+          log_info "当前 DOMAIN 不由 config.json 覆盖，无需恢复。"
+          continue
+        fi
+        fallback=$(vw_env DOMAIN || true)
+        if [[ -n $fallback ]] && ! vw_domain_validate "$fallback" >/dev/null 2>&1; then
+          log_err "DOMAIN 环境变量不是有效的 HTTPS 地址。请先修正环境变量再移除覆盖。"
+          continue
+        fi
+        echo "移除覆盖后将使用 DOMAIN 环境变量：${fallback:-未设置（Vaultwarden 默认值）}"
+        confirm_yes "恢复 1Panel 环境变量 / 默认值？修改前会调用 vbm 备份，之后重启 Vaultwarden" || continue
+        vw_domain_reset
+        return $? ;;
+      *) log_err "无效选项，请输入 0、1 或 2；当前仍停留在 DOMAIN 菜单。" ;;
+    esac
+  done
+}
+
+set_data_permissions() (
+  need_instance
+  local preflight=0 rc=0
+  title "Vaultwarden 数据目录权限"
+  echo "移除数据目录及其直接敏感项（数据库、配置、密钥、附件和发送目录）的组及其他用户权限。"
+  echo "SQLite 重建的 WAL/SHM 文件由数据目录权限保护。"
+  vw_permissions_preflight || preflight=$?
+  case $preflight in
+    0) ;;
+    3) log_ok "敏感数据路径已没有组及其他用户权限。"; return 0 ;;
+    *) return 1 ;;
+  esac
+  confirm_yes "收紧以上数据路径权限？修改前会调用 vbm 完整备份，完成后重启并检查 Vaultwarden" || return 0
+  vbm_backup_before_change || return 1
+  vbm_lock_hold || return 1
+  change_begin "收紧 Vaultwarden 数据目录敏感路径权限" vw-permissions || { vbm_lock_release; return 1; }
+  if ! vw_permissions_apply "$CHG_DIR"; then
+    if [[ -f $CHG_DIR/permissions.json ]]; then
+      change_rollback "$CHG_ID" vbm-lock-held || log_err "权限修改未能自动恢复，请在 [25] 重试"
+    else
+      change_status rolled_back || log_err "无法关闭未应用的权限变更记录，请在 [25] 检查"
+    fi
+    vbm_lock_release
+    return 1
+  fi
+  if vw_restart_check; then
+    change_status applied
+    log_ok "数据路径权限已收紧（变更 $CHG_ID，可在 [25] 回滚）"
+  else
+    log_err "重启或健康检查失败，正在恢复原权限并重启 Vaultwarden……"
+    change_rollback "$CHG_ID" vbm-lock-held || { log_err "权限回滚失败，请立即在 [25] 重试"; rc=1; }
+    rc=1
+  fi
+  vbm_lock_release
+  return "$rc"
+)
+
 options_menu() {
   need_instance
   title "安全选项"
@@ -210,10 +331,13 @@ options_menu() {
   printf '  [5] 可创建组织的用户         %s\n' "${org:-所有人}"
   printf '  [6] 图标服务                 %s（建议 internal：外部服务会获知你保存了哪些网站）\n' "$icon"
   echo "  [7] 一键推荐设置（关闭 1、2、4，组织仅允许指定邮箱，图标服务 internal；Send 保持不变）"
+  echo "  [8] DOMAIN（设置、修改或恢复 1Panel 环境变量）"
+  echo "  [9] 收紧数据目录敏感路径权限"
   echo "  [0] 返回"
   local c upd="" desc
-  read -r -p "请选择：" c || return 0
+  c=$(read_choice "请选择：" '0 1 2 3 4 5 6 7 8 9') || return 0
   case $c in
+    0) return 0 ;;
     1) upd=$(printf 'password_hints_allowed\t%s' "$([[ $hints == true ]] && echo false || echo true)") desc="密码提示：$(onoff "$([[ $hints == true ]] && echo false || echo true)")" ;;
     2) upd=$(printf 'show_password_hint\t%s' "$([[ $show == true ]] && echo false || echo true)") desc="显示密码提示：$(onoff "$([[ $show == true ]] && echo false || echo true)")" ;;
     3) upd=$(printf 'sends_allowed\t%s' "$([[ $sends == true ]] && echo false || echo true)") desc="Send：$(onoff "$([[ $sends == true ]] && echo false || echo true)")" ;;
@@ -221,8 +345,7 @@ options_menu() {
     5 | 7)
       local who
       echo "可创建组织的用户：all = 所有人，none = 禁止所有人，或填写邮箱（多个用英文逗号分隔）"
-      who=$(read_default "设置为" "${org:-all}")
-      [[ $who =~ ^[A-Za-z0-9._%+@,-]+$ ]] || { log_err "格式无效"; return 1; }
+      who=$(read_default_validated "设置为" "${org:-all}" valid_org_creation_users '格式无效，请重新输入') || return 0
       [[ $who == all ]] && who=""
       if [[ $c == 5 ]]; then
         upd=$(printf 'org_creation_users\t"%s"' "$who") desc="可创建组织的用户：${who:-所有人}"
@@ -231,10 +354,11 @@ options_menu() {
         desc="Vaultwarden 推荐安全选项"
       fi
       ;;
+    8) domain_menu; return $? ;;
+    9) set_data_permissions; return $? ;;
     6)
       local svc
-      svc=$(read_default "图标服务（internal / bitwarden / duckduckgo / google）" internal)
-      [[ $svc =~ ^(internal|bitwarden|duckduckgo|google)$ ]] || { log_err "不支持的图标服务"; return 1; }
+      svc=$(read_default_choice "图标服务（internal / bitwarden / duckduckgo / google）[internal] " internal 'internal bitwarden duckduckgo google') || return 0
       upd=$(printf 'icon_service\t"%s"' "$svc") desc="图标服务：$svc"
       ;;
     *) return 0 ;;
@@ -243,11 +367,18 @@ options_menu() {
   vw_apply "$desc" "$upd"
 }
 
+valid_org_creation_users() { [[ $1 =~ ^[A-Za-z0-9._%+@,-]+$ ]]; }
+
 case ${1:-status} in
   status) show_status ;;
   signups) need_root; with_lock toggle_signups ;;
+  signups-off) need_root; with_lock signups_off ;;
   admin) need_root; with_lock admin_menu ;;
+  admin-off) need_root; with_lock disable_admin ;;
   users) list_users ;;
+  domain) need_root; with_lock domain_menu ;;
+  domain-set) need_root; with_lock domain_set_from_checkup ;;
+  permissions) need_root; with_lock set_data_permissions ;;
   options) need_root; with_lock options_menu ;;
   *) die "未知参数：$1" ;;
 esac

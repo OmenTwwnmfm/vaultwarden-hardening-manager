@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 防火墙规则管理：直接读写 1Panel 使用的 iptables 链（1PANEL_BASIC）或 UFW。
+# 防火墙规则管理：直接读写 1Panel 使用的 iptables 链（1PANEL_BASIC）或 UFW；nftables 仅识别和只读展示。
 # 实时规则就是唯一的数据来源，vhm 不另存规则清单，所以 1Panel 页面和 vhm 看到的始终一致。
 # vhm 创建的规则带注释「vhm:<编号> 备注」，删除只针对这些规则；其他规则仍在 1Panel 中管理。
 set -Euo pipefail
@@ -21,6 +21,7 @@ backend() {
   case $(fw_type) in
     1panel-iptables) echo iptables ;;
     ufw) echo ufw ;;
+    1panel-nftables | nftables) echo nftables ;;
     *) echo unsupported ;;
   esac
 }
@@ -29,6 +30,7 @@ backend_label() {
   case $1 in
     iptables) echo "1Panel · iptables" ;;
     ufw) echo "UFW" ;;
+    nftables) echo "nftables（只读）" ;;
     *) echo "不支持" ;;
   esac
 }
@@ -71,6 +73,8 @@ PY
 }
 
 valid_port() { [[ $1 =~ ^[0-9]{1,5}$ ]] && ((10#$1 >= 1 && 10#$1 <= 65535)); }
+valid_rule_position() { [[ $1 =~ ^[0-9]{0,4}$ ]]; }
+valid_rule_source() { [[ -z $1 || $1 == any ]] || source_family "$1" >/dev/null; }
 
 # ---------- iptables（1Panel） ----------
 fw_field() { # fw_field 文本 正则：输出第一个捕获组
@@ -364,45 +368,49 @@ show_iptables_chains() {
 
 show_rules() {
   local be=$1
-  if [[ $be == iptables ]]; then
-    echo "  当前 1Panel 规则（按 INPUT 顺序：BEFORE → BASIC → AFTER）："
-    printf '    %-4s %-5s %-12s %-30s %s\n' 动作 协议 端口 来源 备注
-    show_iptables_chains
-    echo "  vhm 新建规则写入 $FW_CHAIN；BEFORE / AFTER 是 1Panel 系统链，这里只读展示。"
-  else
-    ufw_run status numbered 2>/dev/null | sed 's/^/  /'
-  fi
+  case $be in
+    iptables)
+      echo "  当前 1Panel 规则（按 INPUT 顺序：BEFORE → BASIC → AFTER）："
+      printf '    %-4s %-5s %-12s %-30s %s\n' 动作 协议 端口 来源 备注
+      show_iptables_chains
+      echo "  vhm 新建规则写入 $FW_CHAIN；BEFORE / AFTER 是 1Panel 系统链，这里只读展示。"
+      ;;
+    ufw) ufw_run status numbered 2>/dev/null | sed 's/^/  /' ;;
+    nftables)
+      echo '  当前 nftables ruleset（只读）：'
+      if ! command -v nft >/dev/null 2>&1; then
+        echo '    未找到 nft 命令。'
+        return 1
+      fi
+      local ruleset
+      ruleset=$(nft -nn list ruleset 2>&1) || { printf '%s\n' "$ruleset" | sed 's/^/    /'; return 1; }
+      if [[ -z $ruleset ]]; then echo '    （空）'; else printf '%s\n' "$ruleset" | sed 's/^/    /'; fi
+      ;;
+  esac
 }
 
 add_rule() {
   local be=$1 action proto port source family=ipv4 ans position remark id comment scope
-  read -r -p "动作 [allow 允许 / deny 拒绝，默认 allow]: " action || return 0
-  action=${action:-allow}
-  [[ $action == allow || $action == deny ]] || { log_err "动作只能是 allow 或 deny"; return 1; }
-  read -r -p "协议 [tcp/udp，默认 tcp]: " proto || return 0
-  proto=${proto:-tcp}
-  [[ $proto == tcp || $proto == udp ]] || { log_err "协议只能是 tcp 或 udp"; return 1; }
-  read -r -p "端口（1-65535）: " port || return 0
-  valid_port "$port" || { log_err "端口无效"; return 1; }
+  action=$(read_default_choice "动作 [allow 允许 / deny 拒绝，默认 allow] " allow 'allow deny') || return 0
+  proto=$(read_default_choice "协议 [tcp/udp，默认 tcp] " tcp 'tcp udp') || return 0
+  read_validated "端口（1-65535）: " port valid_port '端口无效，请输入 1-65535 之间的数字' || return 0
   port=$((10#$port))
-  read -r -p "来源 IP 或网段（如 1.2.3.4、1.2.3.0/24；回车表示所有 IP）: " source || return 0
+  read_validated "来源 IP 或网段（如 203.0.113.7、203.0.113.0/24；回车表示所有 IP）: " source valid_rule_source '来源不是有效的 IPv4 / IPv6 地址或网段，请重新输入' || return 0
   source=${source:-any}
   if [[ $source != any ]]; then
-    family=$(source_family "$source") || { log_err "来源不是有效的 IPv4 / IPv6 地址或网段"; return 1; }
-    # 归一化后再下发与回显：1.2.3.4/24 实际放行的是整个 1.2.3.0/24 网段，按原文回显会误导确认
-    source=$(source_normalize "$source") || { log_err "来源不是有效的 IPv4 / IPv6 地址或网段"; return 1; }
+    family=$(source_family "$source") || return 0
+    source=$(source_normalize "$source") || return 0
     scope=$source
   elif [[ $be == iptables ]] && have_family ipv6; then
-    read -r -p "地址族 [4/6，默认 4]: " ans || return 0
+    ans=$(read_default_choice "地址族 [4/6，默认 4] " 4 '4 6') || return 0
     [[ $ans == 6 ]] && family=ipv6
     scope="所有 IP（$family）"
     log_warn "这条规则只作用于 $family；另一地址族的同一端口不受影响，需要时请再添加一条"
   else
     scope="所有 IP"
   fi
-  read -r -p "插入位置（1 为最先匹配；回车追加到末尾）: " position || return 0
+  read_validated "插入位置（1 为最先匹配；回车追加到末尾）: " position valid_rule_position '位置必须是 0-9999 的数字，请重新输入' || return 0
   position=${position:-0}
-  [[ $position =~ ^[0-9]{1,4}$ ]] || { log_err "位置必须是数字"; return 1; }
   position=$((10#$position))
   read -r -p "备注（可空）: " remark || return 0
   remark=$(printf '%s' "$remark" | tr -d "\"'\\\\\t")
@@ -444,9 +452,15 @@ delete_rule() {
     done
   fi
   ((${#pick[@]})) || { log_info "没有 vhm 创建的规则。其他规则请在 1Panel 防火墙页面管理"; return 0; }
-  read -r -p "输入要删除的序号（回车返回）: " n || return 0
-  [[ -n $n ]] || return 0
-  [[ $n =~ ^[0-9]+$ ]] && ((n >= 1 && n <= ${#pick[@]})) || { log_err "序号无效"; return 1; }
+  while :; do
+    read -r -p "输入要删除的序号（回车返回）: " n || return 0
+    [[ -n $n ]] || return 0
+    if [[ $n =~ ^[0-9]{1,9}$ ]] && ((10#$n >= 1 && 10#$n <= ${#pick[@]})); then
+      n=$((10#$n))
+      break
+    fi
+    log_err "序号无效，请输入 1-${#pick[@]} 之间的序号"
+  done
   i=${pick[$((n - 1))]}
   confirm_yes "确认删除第 $n 条规则？" || return 0
   if [[ $be == iptables ]]; then
@@ -478,15 +492,22 @@ menu() {
     be=$(backend)
     title "防火墙（$(backend_label "$be")）"
     if [[ $be == unsupported ]]; then
-      log_err "未检测到 1Panel 的 iptables 防火墙或已启用的 UFW（当前识别为：$(fw_type)）"
+      log_err "未检测到受支持的防火墙后端（当前识别为：$(fw_type)）"
       echo "请先在 1Panel →「主机」→「防火墙」中启用防火墙。"
       return 1
     fi
     show_rules "$be"
     echo
+    if [[ $be == nftables ]]; then
+      echo 'nftables 已识别；vhm [15] 当前只读展示，端口放行与规则修改请在 1Panel 或系统对应的 nftables 管理方式中操作。'
+      echo '  [3] 刷新   [0] 返回'
+      choice=$(read_choice '请选择：' '0 3') || return 0
+      [[ $choice == 3 ]] && continue
+      return 0
+    fi
     echo "规则直接写入 $(backend_label "$be")，与 1Panel 防火墙页面实时一致。"
     echo "  [1] 添加规则   [2] 删除 vhm 创建的规则   [3] 刷新   [0] 返回"
-    read -r -p "请选择：" choice || return 0
+    choice=$(read_choice "请选择：" '0 1 2 3') || return 0
     case $choice in
       1) add_rule "$be" ;;
       2) delete_rule "$be" ;;

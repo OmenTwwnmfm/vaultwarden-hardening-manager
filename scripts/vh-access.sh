@@ -168,41 +168,54 @@ access_create_user() { # 仅 [06] 在确认用户名不存在后调用
 
 access_choose_user() {
   local action=${1:-select} choice user rc
-  echo '  [1] root    [2] 普通用户    [0] 返回' >&2
-  read -r -p '选择要配置的用户类型: ' choice || return 1
-  case $choice in
-    1) printf 'root\n' ;;
-    2)
-      access_list_users >&2
-      if [[ $action == create ]]; then
-        read -r -p '普通用户名（不存在时可选择创建，回车返回）: ' user || return 1
-      else
-        read -r -p '已有普通用户名（回车返回）: ' user || return 1
-      fi
-      [[ -n $user ]] || return 1
-      rc=0
-      access_set_user "$user" >&2 || rc=$?
-      case $rc in
-        0) ;;
-        2) [[ $action == create ]] || { log_warn '此处只选择已有用户；可到 [06] 创建普通用户。' >&2; return 1; }
-           access_create_user "$user" >&2 || return 1 ;;
-        *) return 1 ;;
-      esac
-      printf '%s\n' "$user"
-      ;;
-    0 | '') return 1 ;;
-    *) log_warn '请选择 1、2 或 0' >&2; return 1 ;;
-  esac
+  while :; do
+    echo '  [1] root    [2] 普通用户    [0] 返回' >&2
+    read -r -p '选择要配置的用户类型: ' choice || return 1
+    case $choice in
+      1) printf 'root\n'; return 0 ;;
+      2)
+        access_list_users >&2
+        while :; do
+          if [[ $action == create ]]; then
+            read -r -p '普通用户名（不存在时可选择创建，回车返回）: ' user || return 1
+          else
+            read -r -p '已有普通用户名（回车返回）: ' user || return 1
+          fi
+          [[ -n $user ]] || return 1
+          rc=0
+          access_set_user "$user" >&2 || rc=$?
+          case $rc in
+            0) printf '%s\n' "$user"; return 0 ;;
+            2)
+              if [[ $action == create ]]; then
+                access_create_user "$user" >&2 || return 1
+                printf '%s\n' "$user"
+                return 0
+              fi
+              log_warn '此处只选择已有用户；可到 [06] 创建普通用户。请重新输入用户名，或回车返回。' >&2
+              ;;
+            *) log_warn '该账号无法作为此处的普通用户使用，请重新输入，或回车返回。' >&2 ;;
+          esac
+        done
+        ;;
+      0 | '') return 1 ;;
+      *) log_warn '请选择 1、2 或 0' >&2 ;;
+    esac
+  done
 }
 
 access_read_public_key() {
   local line
-  echo "粘贴 $1 的一行 SSH 公钥（不读取私钥）："
-  read -r line || return 1
-  [[ $line =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[^[:space:]]+|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com)[[:space:]] ]] || {
-    log_err '公钥格式不支持'; return 1;
-  }
-  printf '%s\n' "$line" >"$2" && ssh-keygen -lf "$2" || { log_err '公钥校验失败'; return 1; }
+  while :; do
+    echo "粘贴 $1 的一行 SSH 公钥（不读取私钥，回车取消）："
+    read -r line && [[ -n $line ]] || return 1
+    [[ $line =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[^[:space:]]+|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com)[[:space:]] ]] || {
+      log_err '公钥格式不支持，请重新粘贴一行有效公钥。'; continue;
+    }
+    printf '%s\n' "$line" >"$2" || { log_err '无法保存待验证公钥'; return 1; }
+    if ssh-keygen -lf "$2"; then return 0; fi
+    log_err '公钥校验失败，请重新粘贴一行有效公钥。'
+  done
 }
 
 access_profile_configure() (
@@ -287,7 +300,11 @@ access_auth_menu() {
     echo '  [8] 验证此用户的 SSH 和 sudo，再关闭 root SSH'
   fi
   echo '  [0] 返回'
-  read -r -p '请选择：' choice || return 0
+  if [[ $user == root ]]; then
+    choice=$(read_choice '请选择：' '0 1 2 3 4 5') || return 0
+  else
+    choice=$(read_choice '请选择：' '0 1 2 3 4 5 6 7 8') || return 0
+  fi
   case $choice in
     1) access_profile_configure "$user" password ;;
     2) access_profile_configure "$user" key ;;
@@ -313,7 +330,7 @@ access_profile_tfa_menu() (
   local GA_FILE="$ACCESS_GA_FILE" GA_ACCOUNT="$user"
   title "$user 的 SSH 动态口令"
   echo '  [1] 显示绑定二维码    [2] 重新绑定    [3] 查看应急码    [4] 关闭 2FA（改为密钥登录）    [0] 返回'
-  read -r -p '请选择：' choice || return 0
+  choice=$(read_choice '请选择：' '0 1 2 3 4') || return 0
   case $choice in
     1) confirm_yes '二维码等同动态口令密钥，确认显示？' && ga_show_qr "$GA_FILE" ;;
     2)
@@ -511,7 +528,7 @@ access_tfa_manage() (
   title "$user 的动态口令（SSH / sudo 共用）"
   echo "  [1] 显示绑定二维码   [2] 重新绑定   [3] 查看剩余应急码   [0] 返回"
   echo "关闭此模式请在 [25] 回滚迁移记录；不会单独移除必需的认证项。"
-  read -r -p "请选择：" choice || return 0
+  choice=$(read_choice "请选择：" '0 1 2 3') || return 0
   case $choice in
     1)
       confirm_yes "二维码等同动态口令密钥，确认显示？" && ga_show_qr "$GA_FILE"

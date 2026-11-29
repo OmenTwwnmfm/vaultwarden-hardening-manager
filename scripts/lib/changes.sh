@@ -137,6 +137,9 @@ run_hooks() { # run_hooks 记录目录 钩子...
       fail2ban) f2b_reload || rc=1 ;;
       sysctl) sysctl_restore "$d" || rc=1 ;;
       vw) vw_restart_check || rc=1 ;;
+      vw-permissions)
+        if vw_permissions_restore "$d"; then vw_restart_check || rc=1; else rc=1; fi
+        ;;
       panel) panel_restore "$d" || rc=1 ;;
       firewall) bash "$VH_DIR/vh-firewall.sh" restore "$d" || rc=1 ;;
     esac
@@ -167,22 +170,34 @@ change_rollback() {
     return 1
   fi
   hooks=$(change_meta "$id" HOOKS)
-  if [[ " $hooks " == *" vw "* ]]; then
-    local recorded_config VW_DATA_DIR=${VW_DATA_DIR:-} VW_CONTAINER=${VW_CONTAINER:-}
+  if [[ " $hooks " == *" vw "* || " $hooks " == *" vw-permissions "* ]]; then
+    local recorded_config current_config VW_DATA_DIR=${VW_DATA_DIR:-} VW_CONTAINER=${VW_CONTAINER:-}
     if [[ ${2:-} != vbm-lock-held ]]; then
       vbm_lock_hold || { exec 7>&-; return 1; }
       acquired_vbm=1
     fi
-    if ! recorded_config=$(awk -F '\t' 'NR == 1 && NF == 5 { path = $5 } END { if (NR != 1 || path == "") exit 1; print path }' "$d/files.tsv" 2>/dev/null) ||
-      ! load_instance || [[ $recorded_config != /* || ${recorded_config##*/} != config.json ||
-        ! -d $VW_DATA_DIR || ! "${recorded_config%/*}/" -ef $VW_DATA_DIR ]]; then
-      log_err "无法确认变更 $id 属于当前 Vaultwarden 实例，未恢复文件。请在 $VH_CONF 中将 VW_DATA_DIR 指回原实例，运行 [01] 后重试。"
+    if [[ " $hooks " == *" vw "* ]]; then
+      if ! recorded_config=$(awk -F '\t' 'NR == 1 && NF == 5 { path = $5 } END { if (NR != 1 || path == "") exit 1; print path }' "$d/files.tsv" 2>/dev/null) ||
+        ! load_instance || ! current_config=$(vw_config_path "$VW_DATA_DIR") ||
+        [[ $recorded_config != /* || ${recorded_config##*/} != config.json ||
+          $(vw_config_path "${recorded_config%/*}") != "$current_config" ]]; then
+        log_err "无法确认变更 $id 属于当前 Vaultwarden 实例，未恢复文件。请在 $VH_CONF 中将 VW_DATA_DIR 指回原实例，运行 [01] 后重试。"
+        if ((acquired_vbm)); then vbm_lock_release; fi
+        exec 7>&-
+        return 1
+      fi
+    elif ! load_instance || ! vw_permissions_restore "$d" guard >/dev/null; then
+      log_err "无法确认权限变更 $id 属于当前 Vaultwarden 数据目录，未恢复权限。请核对 $VH_CONF 中的 VW_DATA_DIR 后重试。"
       if ((acquired_vbm)); then vbm_lock_release; fi
       exec 7>&-
       return 1
     fi
   fi
-  change_restore_files "$d" || rc=1
+  if [[ " $hooks " == *" vw "* ]]; then
+    vw_config_restore "$d" "$current_config" || rc=1
+  else
+    change_restore_files "$d" || rc=1
+  fi
   # shellcheck disable=SC2086
   run_hooks "$d" $hooks || rc=1
   if ((acquired_vbm)); then vbm_lock_release; fi

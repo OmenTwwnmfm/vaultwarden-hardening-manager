@@ -8,6 +8,7 @@ export VH_LOG=/dev/null VH_STATE="$test_dir/state" VH_CONF="$test_dir/config" VH
 export ACCESS_PASSWD_FILE="$test_dir/passwd" ACCESS_SHELLS_FILE="$test_dir/shells"
 printf '%s\n' 'fixtureuser:x:12345:12345::/home/fixtureuser:/bin/bash' \
   'systemuser:x:100:100::/nonexistent:/bin/false' >"$ACCESS_PASSWD_FILE"
+fixture_user=$(awk -F: 'NR == 1 { print $1 }' "$ACCESS_PASSWD_FILE")
 printf '/bin/bash\n' >"$ACCESS_SHELLS_FILE"
 # shellcheck source=scripts/vh-access.sh
 source scripts/vh-access.sh
@@ -63,11 +64,11 @@ passwd() {
 
 # 已启用的强管理员方案不能被四种普通方式降级，root 也不能通过此入口重开。
 access_active() { return 0; }
-access_user() { printf 'fixtureuser\n'; }
+access_user() { printf '%s\n' "$fixture_user"; }
 access_profile_preflight() { printf 'preflight\n' >>"$trace"; return 1; }
 change_begin() { printf 'change\n' >>"$trace"; return 1; }
 dropin_set() { printf 'global-write\n' >>"$trace"; return 1; }
-for user in root fixtureuser; do
+for user in root "$fixture_user"; do
   for mode in password key password_totp key_totp; do
     : >"$trace"
     access_profile_configure "$user" "$mode" >"$test_dir/output" 2>&1 && fail "active scheme allowed $user $mode"
@@ -81,9 +82,7 @@ access_profile_configure() { printf 'profile\t%s\t%s\n' "$1" "$2" >>"$trace"; }
 access_active() { return 1; }
 ga_install() { printf 'ga-install\n' >>"$trace"; return 1; }
 : >"$trace"
-access_auth_menu <<<'2
-fixtureuser
-6' >"$test_dir/output" 2>&1 && fail 'advanced migration accepted an account without sudo'
+access_auth_menu < <(printf '2\n%s\n6\n' "$fixture_user") >"$test_dir/output" 2>&1 && fail 'advanced migration accepted an account without sudo'
 grep -Fq '只配置 SSH 请使用 [06] 的 [1]–[4]' "$test_dir/output" || fail 'advanced migration did not explain how to proceed without sudo'
 [[ ! -s $trace ]] || fail 'advanced migration changed anything before verifying sudo'
 
@@ -96,16 +95,29 @@ for choice in 1 2 3 4; do
   [[ $(<"$trace") == $'profile\troot\t'"$mode" ]] || fail "root mode $choice did not dispatch correctly"
   grep -Fq '[6]' "$test_dir/output" && fail 'root menu offered ordinary administrator migration'
   : >"$trace"
-  access_auth_menu <<<"$(printf '2\nfixtureuser\n%s\n' "$choice")" >"$test_dir/output" 2>&1 || fail 'ordinary-user menu returned failure'
-  [[ $(<"$trace") == $'profile\tfixtureuser\t'"$mode" ]] || fail "ordinary-user mode $choice did not dispatch correctly"
+  access_auth_menu <<<"$(printf '2\n%s\n%s\n' "$fixture_user" "$choice")" >"$test_dir/output" 2>&1 || fail 'ordinary-user menu returned failure'
+  [[ $(<"$trace") == $'profile\t'"$fixture_user"$'\t'"$mode" ]] || fail "ordinary-user mode $choice did not dispatch correctly"
   grep -Fq '[6]' "$test_dir/output" || fail 'ordinary-user menu omitted administrator migration'
 done
 
+# Invalid choices and usernames should be retried in the current step, then continue normally.
 : >"$trace"
-access_auth_menu <<<'2
-fixtureuser
-6' >"$test_dir/output" 2>&1 || fail 'advanced option returned failure'
-[[ $(<"$trace") == $'advanced\tfixtureuser' ]] || fail 'advanced option discarded the selected username'
+access_auth_menu <<EOF >"$test_dir/output" 2>&1 || fail 'retrying invalid menu input failed'
+not-a-choice
+2
+../bad-name
+$fixture_user
+not-a-choice
+2
+EOF
+[[ $(<"$trace") == $'profile\t'"$fixture_user"$'\tkey' ]] || fail 'invalid type, username, or mode input did not retry in place'
+[[ $(grep -c '请选择 1、2 或 0' "$test_dir/output") -eq 1 ]] || fail 'invalid user type was not explained once'
+[[ $(grep -c '该账号无法作为此处的普通用户使用' "$test_dir/output") -eq 1 ]] || fail 'invalid username was not rejected before retry'
+[[ $(grep -c '输入无效，请从以下选项中选择' "$test_dir/output") -eq 1 ]] || fail 'invalid mode was not retried in place'
+
+: >"$trace"
+access_auth_menu < <(printf '2\n%s\n6\n' "$fixture_user") >"$test_dir/output" 2>&1 || fail 'advanced option returned failure'
+[[ $(<"$trace") == $'advanced\t'"$fixture_user" ]] || fail 'advanced option discarded the selected username'
 
 : >"$trace"
 access_auth_menu <<<'1
@@ -118,7 +130,7 @@ export VH_ASSUME_YES=1
 access_auth_menu <<<'2
 missinguser
 no' >"$test_dir/output" 2>&1 || fail 'declining creation failed'
-grep -Fq '本机普通用户：fixtureuser' "$test_dir/output" || fail 'existing ordinary users were not listed'
+grep -Fq "本机普通用户：$fixture_user" "$test_dir/output" || fail 'existing ordinary users were not listed'
 grep -Fq '未找到用户 missinguser' "$test_dir/output" || fail 'missing account was not explained'
 grep -Fq '单独配置前，该账号沿用现有默认 SSH 规则' "$test_dir/output" || fail 'account creation did not explain inherited login rules'
 [[ ! -s $trace ]] || fail 'declining creation changed an account or configuration'
@@ -147,6 +159,16 @@ yes' >"$test_dir/output" 2>&1 || fail 'noninteractive creation did not return to
 grep -Fq '创建用户需要交互终端' "$test_dir/output" || fail 'noninteractive creation was not explained'
 [[ ! -s $trace ]] || fail 'noninteractive creation reached system account operations'
 fixture_terminal=1
+
+# A malformed key must not discard the profile flow; the next valid key is accepted.
+ssh-keygen() { [[ $1 == -lf && $(<"$2") == 'ssh-ed25519 AAAA-good valid-comment' ]]; }
+key_output="$test_dir/key"
+access_read_public_key "$fixture_user" "$key_output" <<'EOF' >"$test_dir/output" 2>&1 || fail 'valid key after a typo was not accepted'
+not-a-public-key
+ssh-ed25519 AAAA-good valid-comment
+EOF
+[[ $(<"$key_output") == 'ssh-ed25519 AAAA-good valid-comment' ]] || fail 'the retried public key was not saved'
+[[ $(grep -Fc "粘贴 $fixture_user 的一行 SSH 公钥" "$test_dir/output") -eq 2 ]] || fail 'the key prompt did not repeat after invalid input'
 
 access_auth_menu <<<'2
 createduser

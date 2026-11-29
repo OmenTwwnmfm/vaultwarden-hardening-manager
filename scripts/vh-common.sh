@@ -30,6 +30,25 @@ F2B_JAIL=${F2B_JAIL:-/etc/fail2ban/jail.d/vhm-sshd.local}
 SYSCTL_FILE=${SYSCTL_FILE:-/etc/sysctl.d/90-vhm-hardening.conf}
 AUTO_UPGRADES=${AUTO_UPGRADES:-/etc/apt/apt.conf.d/20auto-upgrades}
 
+# [02] 和 [24] 共用建议值。反向路径过滤用宽松模式，以兼容 Docker 多网卡。
+SYSCTL_PARAMS=(
+  net.ipv4.tcp_syncookies=1
+  net.ipv4.conf.all.rp_filter=2
+  net.ipv4.conf.default.rp_filter=2
+  net.ipv4.conf.all.accept_redirects=0
+  net.ipv4.conf.default.accept_redirects=0
+  net.ipv6.conf.all.accept_redirects=0
+  net.ipv6.conf.default.accept_redirects=0
+  net.ipv4.conf.all.secure_redirects=0
+  net.ipv4.conf.all.send_redirects=0
+  net.ipv4.conf.default.send_redirects=0
+  net.ipv4.conf.all.accept_source_route=0
+  net.ipv4.conf.default.accept_source_route=0
+  net.ipv6.conf.all.accept_source_route=0
+  net.ipv4.icmp_echo_ignore_broadcasts=1
+  net.ipv4.icmp_ignore_bogus_error_responses=1
+)
+
 VBM_CONF=${VBM_CONF:-/etc/vaultwarden-backup.conf}
 VBM_LOCK=${VBM_LOCK:-/run/lock/vaultwarden-backup.lock}
 VBM_WORKER=${VBM_WORKER:-/usr/local/sbin/vw-backup.sh}

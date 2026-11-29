@@ -41,7 +41,7 @@ auto_updates() {
   echo "只自动安装系统的安全更新，不会升级 Docker 容器和 1Panel 应用；不会自动重启。"
   echo "  [1] 启用   [2] 关闭   [0] 返回"
   local c
-  read -r -p "请选择：" c || return 0
+  c=$(read_choice "请选择：" '0 1 2') || return 0
   case $c in
     1)
       confirm_yes "安装并启用 unattended-upgrades？" || return 0
@@ -66,29 +66,11 @@ auto_updates() {
       change_status applied
       log_ok "已关闭（软件包保留）"
       ;;
+    0) return 0 ;;
   esac
 }
 
 # ---------- 内核网络参数 ----------
-# rp_filter 用 2（宽松模式）：严格模式在 Docker 多网卡环境下可能丢包；不改 ip_forward（Docker 需要）
-SYSCTL_PARAMS=(
-  net.ipv4.tcp_syncookies=1
-  net.ipv4.conf.all.rp_filter=2
-  net.ipv4.conf.default.rp_filter=2
-  net.ipv4.conf.all.accept_redirects=0
-  net.ipv4.conf.default.accept_redirects=0
-  net.ipv6.conf.all.accept_redirects=0
-  net.ipv6.conf.default.accept_redirects=0
-  net.ipv4.conf.all.secure_redirects=0
-  net.ipv4.conf.all.send_redirects=0
-  net.ipv4.conf.default.send_redirects=0
-  net.ipv4.conf.all.accept_source_route=0
-  net.ipv4.conf.default.accept_source_route=0
-  net.ipv6.conf.all.accept_source_route=0
-  net.ipv4.icmp_echo_ignore_broadcasts=1
-  net.ipv4.icmp_ignore_bogus_error_responses=1
-)
-
 sysctl_menu() {
   title "内核网络参数加固"
   local p k want v diff=0

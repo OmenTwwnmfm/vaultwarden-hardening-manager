@@ -52,12 +52,17 @@ show_list() { # show_list [最多条数]
 
 # 解析「3 5 8-12」这样的序号列表，输出去重后的序号
 parse_indexes() {
-  local tok a b i
-  for tok in $1; do
-    if [[ $tok =~ ^[0-9]+$ ]]; then
-      echo "$tok"
-    elif [[ $tok =~ ^([0-9]+)-([0-9]+)$ ]]; then
-      a=${BASH_REMATCH[1]} b=${BASH_REMATCH[2]}
+  local tok a b i limit=${#CHG_LIST[@]}
+  local -a tokens=()
+  read -r -a tokens <<<"$1"
+  for tok in "${tokens[@]}"; do
+    if [[ $tok =~ ^[0-9]{1,9}$ ]]; then
+      a=$((10#$tok))
+      ((a >= 1 && a <= limit)) || return 1
+      echo "$a"
+    elif [[ $tok =~ ^([0-9]{1,9})-([0-9]{1,9})$ ]]; then
+      a=$((10#${BASH_REMATCH[1]})) b=$((10#${BASH_REMATCH[2]}))
+      ((a >= 1 && b >= 1 && a <= limit && b <= limit)) || return 1
       ((a <= b)) || { local t=$a; a=$b; b=$t; }
       for ((i = a; i <= b; i++)); do echo "$i"; done
     else
@@ -68,12 +73,15 @@ parse_indexes() {
 
 do_rollback() {
   local n id newer=0 i
-  read -r -p "输入要回滚的序号（回车返回）: " n || return 0
-  [[ -z $n ]] && return 0
-  if ! [[ $n =~ ^[0-9]+$ ]] || ((n < 1 || n > ${#CHG_LIST[@]})); then
-    log_err "无效序号：$n"
-    return 1
-  fi
+  while :; do
+    read -r -p "输入要回滚的序号（回车返回）: " n || return 0
+    [[ -n $n ]] || return 0
+    if [[ $n =~ ^[0-9]{1,9}$ ]] && ((10#$n >= 1 && 10#$n <= ${#CHG_LIST[@]})); then
+      n=$((10#$n))
+      break
+    fi
+    log_err "无效序号，请输入 1-${#CHG_LIST[@]} 之间的序号"
+  done
   id=${CHG_LIST[$((n - 1))]}
   if [[ $(cat "$VH_CHANGES/$id/status" 2>/dev/null) == rolled_back ]]; then
     log_info "这条变更已经回滚过"
@@ -121,17 +129,17 @@ delete_menu() {
   echo "  [3] 只保留最近 N 条"
   echo "  [0] 返回"
   local c ids=() i idx n parsed
-  read -r -p "请选择：" c || return 0
+  c=$(read_choice "请选择：" '0 1 2 3') || return 0
   case $c in
     1)
-      read -r -p "输入序号: " n || return 0
-      [[ -n $n ]] || return 0
-      parsed=$(parse_indexes "$n") || { log_err "序号格式无效：$n"; return 1; }
-      [[ -n $parsed ]] || { log_err "序号格式无效：$n"; return 1; }
+      while :; do
+        read -r -p "输入序号: " n || return 0
+        [[ -n $n ]] || return 0
+        if parsed=$(parse_indexes "$n") && [[ -n $parsed ]]; then break; fi
+        log_err "序号格式无效或超出范围，请按示例输入（如 3 5 8-12）"
+      done
       mapfile -t idx <<<"$parsed"
-      ((${#idx[@]})) || { log_err "序号格式无效：$n"; return 1; }
       for i in "${idx[@]}"; do
-        ((i >= 1 && i <= ${#CHG_LIST[@]})) || { log_err "序号超出范围：$i"; return 1; }
         ids+=("${CHG_LIST[$((i - 1))]}")
       done
       delete_ids "序号 $n" "${ids[@]}"
@@ -143,13 +151,16 @@ delete_menu() {
       delete_ids "已回滚" "${ids[@]}"
       ;;
     3)
-      n=$(read_default "保留最近几条" 10)
-      [[ $n =~ ^[0-9]+$ ]] || { log_err "请输入数字"; return 1; }
+      n=$(read_default_validated "保留最近几条" 10 valid_keep_count '请输入 0-999999999 之间的整数') || return 0
+      n=$((10#$n))
       for ((i = n; i < ${#CHG_LIST[@]}; i++)); do ids+=("${CHG_LIST[$i]}"); done
       delete_ids "最近 $n 条以外" "${ids[@]}"
       ;;
+    0) return 0 ;;
   esac
 }
+
+valid_keep_count() { [[ $1 =~ ^[0-9]{1,9}$ ]]; }
 
 menu() {
   while true; do
@@ -158,11 +169,11 @@ menu() {
     echo
     echo "  [1] 回滚一条变更   [2] 删除记录   [0] 返回"
     local c
-    read -r -p "请选择：" c || return 0
+    c=$(read_choice "请选择：" '0 1 2') || return 0
     case $c in
       1) do_rollback ;;
       2) delete_menu ;;
-      *) return 0 ;;
+      0) return 0 ;;
     esac
   done
 }

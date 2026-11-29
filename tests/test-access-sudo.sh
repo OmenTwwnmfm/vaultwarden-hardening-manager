@@ -22,7 +22,13 @@ id() {
 }
 sudo() {
   case "$*" in
-    -V) printf "Sudoers path: %s\nAuthentication methods: '%s'\n" "$SUDOERS_MAIN" "${FIXTURE_AUTH_METHOD:-pam}" ;;
+    -V)
+      if [[ -n ${FIXTURE_SUDO_VERSION:-} ]]; then
+        printf '%s\n' "$FIXTURE_SUDO_VERSION"
+      else
+        printf "Sudo version 1.9.15p5\nSudoers path: %s\nAuthentication methods: '%s'\n" "$SUDOERS_MAIN" "${FIXTURE_AUTH_METHOD:-pam}"
+      fi
+      ;;
     '-n -l -U admin')
       [[ $LC_ALL == C ]] || return 1
       if [[ ${FIXTURE_SUDO_UNKNOWN:-0} == 1 ]]; then
@@ -88,7 +94,7 @@ print('" TOTP_AUTH')
 PY
   chmod 600 "$T/private/admin/totp"
   unset FIXTURE_PASSWORD_STATUS FIXTURE_GROUPS FIXTURE_AUTH_METHOD FIXTURE_VISUDO_FAIL FIXTURE_VISUDO_FAIL_AFTER_WRITE
-  unset FIXTURE_SUDO_PRESENT FIXTURE_SUDO_UNKNOWN FIXTURE_SUDO_VERIFY_FAIL FIXTURE_GRANT_SYNTAX_FAIL FIXTURE_GRANT_CONFIG_FAIL
+  unset FIXTURE_SUDO_VERSION FIXTURE_SUDO_PRESENT FIXTURE_SUDO_UNKNOWN FIXTURE_SUDO_VERIFY_FAIL FIXTURE_GRANT_SYNTAX_FAIL FIXTURE_GRANT_CONFIG_FAIL
 }
 
 expect_refused() {
@@ -190,6 +196,9 @@ reset_fixture
 FIXTURE_AUTH_METHOD=passwd
 expect_refused '接受了未使用 PAM 的 sudo'
 reset_fixture
+FIXTURE_SUDO_VERSION=$'Sudo version 1.9.15p5\nAuthentication methods: \'pam\''
+expect_refused '接受了无法确认 sudoers 路径的 sudo'
+reset_fixture
 FIXTURE_VISUDO_FAIL=1
 expect_refused '忽略了现有 sudoers 语法错误'
 
@@ -227,6 +236,22 @@ grant_call() { access_grant_sudo admin >"$T/output" 2>&1; }
 assert_no_grant_write() {
   [[ ! -e $grant_rule && ! -e $T/tracked && ! -e $T/record ]] || { echo "FAIL $1 写入了授权或变更记录"; fail=1; }
 }
+
+reset_grant_fixture
+FIXTURE_SUDO_VERSION='sudo-rs 0.2.14'
+cp "$PAM_SUDO" "$T/rs-pam-before"
+cp "$PAM_SUDO_I" "$T/rs-pam-i-before"
+cp "$SUDOERS_MAIN" "$T/rs-sudoers-before"
+grant_call <<<yes && { echo 'FAIL 在 sudo-rs 上继续了授权'; fail=1; }
+for expected in '检测到 sudo-rs' 'PAM 认证方式和 sudoers 路径' '未修改 sudo 或 PAM 配置' '保留 root SSH' '经典 sudo'; do
+  grep -Fq "$expected" "$T/output" || { echo "FAIL sudo-rs 拒绝缺少说明：$expected"; fail=1; }
+done
+assert_no_grant_write 'sudo-rs 拒绝授权'
+access_sudo_apply admin "$T/private/admin/totp" >"$T/output" 2>&1 && { echo 'FAIL 在 sudo-rs 上继续了 TOTP 配置'; fail=1; }
+grep -Fq '检测到 sudo-rs' "$T/output" || { echo 'FAIL TOTP 配置拒绝时未说明 sudo-rs'; fail=1; }
+[[ ! -e $PAM_ACCESS_SUDO && ! -e $SUDOERS_ACCESS && ! -e $T/visudo-calls ]] &&
+  cmp -s "$PAM_SUDO" "$T/rs-pam-before" && cmp -s "$PAM_SUDO_I" "$T/rs-pam-i-before" &&
+  cmp -s "$SUDOERS_MAIN" "$T/rs-sudoers-before" || { echo 'FAIL sudo-rs 预检拒绝后仍继续核验或修改 sudo/PAM'; fail=1; }
 
 reset_grant_fixture
 grant_call <<<no || { echo 'FAIL 取消授权没有正常结束'; fail=1; }

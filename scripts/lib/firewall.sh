@@ -7,6 +7,7 @@
 # 1PANEL_BASIC_AFTER 三条链挂在 INPUT 上；系统端口放行通常在 BEFORE，用户规则在 BASIC，AFTER 末尾默认丢弃其余 TCP/UDP。
 ufw_run() { LANGUAGE=en_US:en LC_ALL=C ufw "$@"; }
 fw_type() {
+  local nft_rules=""
   # 1Panel 的 iptables 后端优先：只要 INPUT 仍跳到 1PANEL_BASIC，vhm 就应与 1Panel 页面保持一致
   if command -v iptables >/dev/null 2>&1 && out_match '-j 1PANEL_BASIC' iptables -w -S INPUT; then
     echo 1panel-iptables
@@ -14,10 +15,9 @@ fw_type() {
     echo ufw
   elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
     echo firewalld
-  elif command -v nft >/dev/null 2>&1 && out_match '1panel|1PANEL' nft list ruleset; then
-    echo 1panel-nftables
-  elif command -v nft >/dev/null 2>&1 && out_match 'hook input .*policy drop' nft list ruleset; then
-    echo nftables
+  elif command -v nft >/dev/null 2>&1 && nft_rules=$(nft list ruleset 2>/dev/null) &&
+    grep -Eq 'type[[:space:]]+filter[[:space:]]+hook[[:space:]]+input[[:space:]]' <<<"$nft_rules"; then
+    if grep -Eq '1panel|1PANEL' <<<"$nft_rules"; then echo 1panel-nftables; else echo nftables; fi
   elif command -v iptables >/dev/null 2>&1 && out_match '^-P INPUT DROP' iptables -w -S INPUT; then
     echo iptables
   else

@@ -445,17 +445,24 @@ access_sudo_list_rules() { # 0=已有授权，1=明确无授权，2=无法确认
 
 _access_sudo_context() { # 核对系统 sudo 与账户，输出该账号是否属于 sudo 组
   local user=$1 command_name member version
-  for command_name in python3 getent passwd id sudo visudo; do
+  for command_name in python3 getent passwd id sudo; do
     command -v "$command_name" >/dev/null 2>&1 || { log_err "缺少 $command_name，未修改 sudo 配置"; return 1; }
   done
   member=$(_access_sudo_identity "$user") || return 1
   version=$(LC_ALL=C sudo -V) || { log_err "无法读取 sudo 编译配置"; return 1; }
+  if grep -Eq '^sudo-rs([[:space:]]|$)' <<<"$version"; then
+    log_err "检测到 sudo-rs。vhm 无法通过 sudo -V 核对它的 PAM 认证方式和 sudoers 路径，未修改 sudo 或 PAM 配置。" \
+      "请保留 root SSH，确认系统使用本项目验证过的经典 sudo（sudo.ws）和标准 PAM 后重试。"
+    return 1
+  fi
   grep -Eq "^Authentication methods:[[:space:]]*'pam'[[:space:]]*$" <<<"$version" || {
-    log_err "sudo 未确认使用标准 PAM 认证，未修改配置"; return 1;
+    log_err "无法从 sudo -V 确认使用标准 PAM 认证（需要 Authentication methods: 'pam'），未修改 sudo 或 PAM 配置。请保留 root SSH 并核对 sudo 安装。"
+    return 1
   }
   [[ $(sed -n 's/^Sudoers path: //p' <<<"$version") == "$SUDOERS_MAIN" ]] || {
     log_err "sudo 的实际策略文件与预期不一致，未修改配置"; return 1;
   }
+  command -v visudo >/dev/null 2>&1 || { log_err "缺少 visudo，未修改 sudo 配置"; return 1; }
   visudo -c -f "$SUDOERS_MAIN" >/dev/null || { log_err "现有完整 sudoers 检查失败，未修改配置"; return 1; }
   printf '%s\n' "$member"
 }
