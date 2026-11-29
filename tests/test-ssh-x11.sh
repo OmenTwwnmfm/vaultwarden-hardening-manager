@@ -23,7 +23,7 @@ sshd_eff_for() {
     echo 'x11forwarding yes'
   fi
 }
-change_begin() { CHG_ID=test; echo begin >>"$T/events"; }
+change_begin() { CHG_ID='test'; echo begin >>"$T/events"; }
 change_track() { echo "track $1" >>"$T/events"; }
 guard_start() { [[ ! -e $SSHD_DROPIN ]] && echo protect >>"$T/events"; }
 guard_abort() { echo abort >>"$T/events"; rm -f -- "$SSHD_DROPIN"; }
