@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034
-# Vaultwarden 实例识别、配置读写与 vbm 备份联动；由 vh-common.sh 加载，不要单独执行
+# Vaultwarden 实例识别、配置读写与备份提示；由 vh-common.sh 加载，不要单独执行
 
 # ---------- Vaultwarden 实例 ----------
 # 敏感路径：SQLite WAL/SHM 会重建，通过收紧数据目录保护；不单独改模式。
@@ -21,9 +21,6 @@ vw_sensitive_paths() {
 # 实例识别：以 /data 主机挂载路径作为身份；多候选或缺失即停止
 detect_instance() {
   local wanted=${1:-}
-  if [[ -z $wanted ]] && vbm_installed; then
-    wanted=$(vbm_read_value DATA_DIR "$VBM_CONF" || true)
-  fi
   local ids=()
   mapfile -t ids < <(docker ps -a --format '{{.ID}}' 2>/dev/null)
   local cands=() id src name img
@@ -257,7 +254,7 @@ finally:
 PY
 }
 
-# ---------- vbm 备份 ----------
+# ---------- vbm 状态与备份提示 ----------
 vbm_installed() { [[ -f "$VBM_CONF" && -f "$VBM_WORKER" ]]; }
 
 vbm_uninstalled() {
@@ -275,129 +272,22 @@ vbm_status() {
   fi
 }
 
-vbm_incomplete_error() {
-  log_err "检测到 vbm 安装不完整。请检查备份配置 $VBM_CONF 和备份脚本 $VBM_WORKER；本次未修改。"
+vw_backup_reminder() {
+  printf '%s\n' '建议先前往 vbm 手动备份数据，等备份或恢复结束后再继续。vhm 不会自动备份。'
 }
 
-# 只读解析 vbm 的 printf %q 赋值，不执行配置。未设置返回 1，无法解析返回 2。
-vbm_read_value() { # vbm_read_value KEY FILE
-  local key=$1 file=$2
-  [[ -f $file && -r $file ]] || return 2
-  python3 - "$file" "$key" <<'PY'
-import shlex
-import sys
-
-path, key = sys.argv[1:]
-prefix = key + "="
-try:
-    with open(path, encoding="utf-8") as stream:
-        lines = (line.lstrip(" \t") for line in stream)
-        values = [line[len(prefix):].rstrip("\r\n") for line in lines if line.startswith(prefix)]
-except (OSError, UnicodeError):
-    sys.exit(2)
-if not values:
-    sys.exit(1)
-# shlex does not decode Bash ANSI-C quoting. Stop on unsupported or ambiguous values.
-if len(values) != 1 or values[0].startswith("$'"):
-    sys.exit(2)
-if values[0] == "":
-    sys.exit(0)
-try:
-    parsed = shlex.split(values[0], comments=False, posix=True)
-except ValueError:
-    sys.exit(2)
-if len(parsed) != 1 or "\x00" in parsed[0] or "\r" in parsed[0] or "\n" in parsed[0]:
-    sys.exit(2)
-sys.stdout.write(parsed[0])
-PY
-}
-
-# 已安装 vbm 时，完整备份、本地校验、服务恢复、远端核验全部通过才继续修改。
-vbm_backup_before_change() {
-  if ! vbm_installed; then
-    if vbm_uninstalled; then
-      log_warn "未安装 vbm，跳过 Vaultwarden 完整备份；本次变更仍可在 [25] 回滚。"
-      return 0
-    fi
-    vbm_incomplete_error
-    return 1
-  fi
-  local target='' backup_data rc=0 run_id result receipt_data receipt_target key parse_rc k
-  backup_data=$(vbm_read_value DATA_DIR "$VBM_CONF") || {
-    log_err "无法从 $VBM_CONF 安全读取 vbm 的 DATA_DIR，本次未修改。"
-    return 1
-  }
-  if [[ $backup_data != /* || ! -d $backup_data || ! -d ${VW_DATA_DIR:-} || ! $backup_data -ef ${VW_DATA_DIR:-} ]]; then
-    log_err "无法确认 vbm 的 DATA_DIR 与当前 Vaultwarden 实例一致。请核对 $VBM_CONF 中的 DATA_DIR，本次未修改。"
-    return 1
-  fi
-  for key in PRIMARY_TARGET BACKUP_TARGET; do
-    if target=$(vbm_read_value "$key" "$VBM_CONF"); then
-      [[ -z $target ]] || break
-    else
-      parse_rc=$?
-      if ((parse_rc != 1)); then
-        log_err "无法从 $VBM_CONF 读取 $key，本次未修改。"
-        return 1
-      fi
-    fi
-  done
-  target=${target:-github}
-  [[ $target == github || $target == webdav ]] || { log_err "无法从 $VBM_CONF 读取备份目标，未修改"; return 1; }
-  run_id="vhm-$(date '+%Y%m%d-%H%M%S-%N')-$BASHPID"
-  result="$VBM_RUNS/$run_id.env"
-  log_info "修改前先调用 vbm 完整备份（目标：$target）……"
-  VW_RUN_ID="$run_id" VW_CONFIG_FILE="$VBM_CONF" VW_LOCK_FILE="$VBM_LOCK" bash "$VBM_WORKER" "$target" || rc=$?
-  if ((rc == 75)); then
-    log_err "vbm 正在执行定时备份或恢复，本次未修改。请等它结束后重试。"
-    return 1
-  fi
-  if ((rc == 0)); then
-    if [[ ! -f $result ]]; then
-      log_err "vbm 未写入本次备份结果（运行 ID：$run_id），本次未修改。"
-      return 1
-    fi
-    receipt_data=$(vbm_read_value DATA_DIR "$result") || rc=1
-    receipt_target=$(vbm_read_value BACKUP_TARGET "$result") || rc=1
-    [[ $receipt_data == /* && -d $receipt_data && $receipt_data -ef $VW_DATA_DIR && $receipt_target == "$target" ]] || rc=1
-    for k in STATUS=success "RUN_ID=$run_id" LOCAL_VERIFIED=true SERVICE_RESTORED=true REMOTE_VERIFIED=true; do
-      grep -Fxq "$k" "$result" || { rc=1; break; }
-    done
-    if ((rc == 0)); then
-      log_ok "vbm 备份成功并通过远端核验（运行 ID：$run_id）"
-      return 0
-    fi
-  fi
-  log_err "vbm 备份未通过校验（退出码 $rc），本次未修改。请查看 /var/log/vaultwarden-backup.log"
-  return 1
-}
-
-# 修改期间持有 vbm 的锁，避免定时备份在重启容器时介入（vbm 会以 75 跳过）
-vbm_lock_hold() {
-  [[ -e $VBM_CONF ]] || return 0
-  mkdir -p "$(dirname "$VBM_LOCK")" 2>/dev/null || true
-  [[ ! -L "$VBM_LOCK" ]] || { log_err "vbm 锁文件是符号链接，拒绝使用：$VBM_LOCK"; return 1; }
-  exec 8>"$VBM_LOCK" || return 1
-  flock -w 30 8 || { log_err "vbm 的锁被占用，本次未修改"; exec 8>&-; return 1; }
-}
-vbm_lock_release() { exec 8>&-; }
-
-# vw_apply 描述 更新行（格式见 vw_config_write）。已安装 vbm 时先备份，再写入并检查；失败自动回滚。
+# vw_apply 描述 更新行（格式见 vw_config_write）。vhm 只记录本地变更，再写入并检查；失败自动回滚。
 vw_apply() {
   local desc=$1 updates=$2 rc=0 config current
   load_instance || return 1
   config=$(vw_config_path "$VW_DATA_DIR") || return 1
-  vbm_backup_before_change || return 1
-  vbm_lock_hold || return 1
   if ! load_instance || ! current=$(vw_config_path "$VW_DATA_DIR") || [[ $current != "$config" ]]; then
     log_err "修改前复核 Vaultwarden 配置路径失败，本次未修改"
-    vbm_lock_release
     return 1
   fi
-  change_begin "$desc" vw || { vbm_lock_release; return 1; }
+  change_begin "$desc" vw || return 1
   if ! change_track "$config" || ! printf '%s\n' "$updates" | vw_config_write; then
     change_status rolled_back
-    vbm_lock_release
     return 1
   fi
   if vw_restart_check; then
@@ -405,10 +295,9 @@ vw_apply() {
     log_ok "$desc：已生效（变更 $CHG_ID，可在 [25] 回滚）"
   else
     log_err "$desc 失败，正在恢复原配置……"
-    change_rollback "$CHG_ID" vbm-lock-held || log_err "未能恢复原配置，请核对上述错误并在 [25] 重试"
+    change_rollback "$CHG_ID" || log_err "未能恢复原配置，请核对上述错误并在 [25] 重试"
     rc=1
   fi
-  vbm_lock_release
   return $rc
 }
 
@@ -465,7 +354,7 @@ vw_domain_display() { # 已保存的旧值可能含有账号、令牌或终端�
 }
 
 # Caller is responsible for confirmation. This is shared with checkup's
-# optional per-item action; vw_apply supplies backup, change record and rollback.
+# optional per-item action; vw_apply supplies the reminder, change record and rollback.
 vw_domain_set() {
   local domain=$1 json
   vw_domain_validate "$domain" || return 1

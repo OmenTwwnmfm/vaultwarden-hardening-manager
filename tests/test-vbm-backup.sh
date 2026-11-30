@@ -3,141 +3,212 @@ set -Euo pipefail
 cd "$(dirname "$0")/.." || exit 1
 T=$(mktemp -d) || exit 1
 trap 'rm -rf "$T"' EXIT
-export VH_LOG=/dev/null VH_STATE="$T/state" VBM_CONF="$T/vbm.conf" VBM_WORKER="$T/worker.sh" VBM_RUNS="$T/runs" VBM_LOCK="$T/vbm.lock"
+
+export VH_LOG=/dev/null VH_STATE="$T/state" VH_CONF="$T/vhm.conf" \
+  VBM_CONF="$T/vbm.conf" VBM_WORKER="$T/worker.sh" \
+  VBM_RUNS="$T/runs" VBM_LOCK="$T/vbm.lock"
 VW_DATA_DIR="$T/selected vaultwarden"
-export FIXTURE_BACKUP_DATA_DIR="$VW_DATA_DIR"
-mkdir -p "$VW_DATA_DIR" "$T/other" "$VBM_RUNS" || exit 1
+VBM_DATA_DIR="$T/different vbm data"
+OTHER_DATA_DIR="$T/other vaultwarden"
+mkdir -p "$VW_DATA_DIR" "$VBM_DATA_DIR" "$OTHER_DATA_DIR" "$VBM_RUNS" || exit 1
+printf '{"signups_allowed": true}\n' >"$VW_DATA_DIR/config.json"
+
+# Any accidental automatic vbm invocation records the call and fails.
 cat >"$VBM_WORKER" <<'SH'
 #!/usr/bin/env bash
-printf '%s\n' "$1" >>"$VBM_RUNS/calls"
-(( ${FIXTURE_BACKUP_EXIT:-0} == 0 )) || exit "$FIXTURE_BACKUP_EXIT"
-{
-  printf '%s\n' STATUS=success "RUN_ID=$VW_RUN_ID" LOCAL_VERIFIED=true SERVICE_RESTORED=true
-  printf 'DATA_DIR=%q\nBACKUP_TARGET=%q\nCONTAINER=fixture\nREMOTE_VERIFIED=%q\n' "$FIXTURE_BACKUP_DATA_DIR" "$1" "${FIXTURE_BACKUP_VERIFIED:-true}"
-} >"$VBM_RUNS/$VW_RUN_ID.env"
+printf '%s\n' "$*" >>"$VBM_RUNS/unexpected-worker-call"
+exit 99
 SH
+chmod 700 "$VBM_WORKER"
+
 # shellcheck source=scripts/vh-common.sh
 source scripts/vh-common.sh
 fail=0
+if command -v flock >/dev/null 2>&1; then
+  HAS_FLOCK=1
+else
+  # Git Bash has no Linux flock utility. The CI runner exercises a real held
+  # advisory lock; locally, fail if production code attempts to access it.
+  HAS_FLOCK=0
+  flock() { fail 'vhm unexpectedly tried to acquire the vbm lock'; return 1; }
+fi
+selected_data=$VW_DATA_DIR
+expected_signups=true
+restart_calls=0
+fail_first_restart=0
+load_instance() { VW_DATA_DIR=$selected_data; VW_CONTAINER=fixture; }
+vw_restart_check() {
+  restart_calls=$((restart_calls + 1))
+  if ((fail_first_restart)) && ((restart_calls == 1)); then return 1; fi
+  [[ $(vw_cfg signups_allowed) == "$expected_signups" ]]
+}
 
-for data_dir in '' 'relative/path' "$T/missing" "$T/other"; do
-  printf 'BACKUP_TARGET=%q\nDATA_DIR=%q\nVW_DATA_DIR=%q\n' webdav "$data_dir" "$VW_DATA_DIR" >"$VBM_CONF"
-  vbm_backup_before_change >/dev/null 2>&1 && { echo "FAIL 未拒绝无法确认的备份目录：$data_dir"; fail=1; }
-done
-printf 'BACKUP_TARGET=%q\nVW_DATA_DIR=%q\n' webdav "$VW_DATA_DIR" >"$VBM_CONF"
-vbm_backup_before_change >/dev/null 2>&1 && { echo "FAIL 将 vhm 字段当成了 vbm 的 DATA_DIR"; fail=1; }
-[[ ! -e $VBM_RUNS/calls ]] || { echo "FAIL 备份目录不匹配时启动了备份"; fail=1; }
+fail() { printf 'FAIL vbm-backup: %s\n' "$*" >&2; fail=1; }
 
+hold_vbm_lock() {
+  printf 'vbm-lock-sentinel\n' >"$VBM_LOCK"
+  exec 8<>"$VBM_LOCK"
+  ((HAS_FLOCK == 0)) || flock -n 8
+}
+
+release_vbm_lock() { exec 8>&-; }
+
+assert_no_worker_call() {
+  [[ ! -e $VBM_RUNS/unexpected-worker-call ]] || fail "$1 自动调用了 vbm worker"
+}
+
+run_mutation() {
+  local label=$1
+  printf '{"signups_allowed": true}\n' >"$VW_DATA_DIR/config.json"
+  rm -f -- "$VBM_RUNS/unexpected-worker-call"
+  vw_apply "$label" $'signups_allowed\tfalse' >/dev/null || {
+    fail "Vaultwarden 修改未完成：$label"
+    return
+  }
+  [[ $(vw_cfg signups_allowed) == false ]] || fail "修改未写入 config.json：$label"
+  assert_no_worker_call "$label"
+}
+
+# A mismatched vbm DATA_DIR is informational only. An active vbm lock must not
+# block a Vaultwarden change, and vhm must leave the lock file untouched.
+printf 'DATA_DIR=%q\nPRIMARY_TARGET=github\n' "$VBM_DATA_DIR" >"$VBM_CONF"
+hold_vbm_lock || { echo 'FAIL 无法建立 vbm 锁测试夹具'; exit 1; }
+run_mutation 'vbm 已安装且锁被占用时不自动备份'
+[[ $(<"$VBM_LOCK") == vbm-lock-sentinel ]] || fail 'Vaultwarden 修改覆盖或截断了 vbm 锁文件'
+release_vbm_lock
+
+# Missing and partial vbm installations also must not prevent changes.
+rm -f -- "$VBM_CONF"
+run_mutation '未安装 vbm 时不自动备份'
+printf 'DATA_DIR=%q\n' "$VBM_DATA_DIR" >"$VBM_CONF"
+run_mutation 'vbm 安装不完整时不自动备份'
+assert_no_worker_call '所有配置修改'
+[[ $(vw_backup_reminder) == *'建议先前往 vbm 手动备份数据'* &&
+   $(vw_backup_reminder) == *'vhm 不会自动备份'* ]] || fail '缺少清楚的手动备份提示'
+
+# vbm's DATA_DIR must not select the vhm instance. A unique Vaultwarden mount
+# is selected from Docker; multiple candidates remain ambiguous even if vbm
+# happens to name one of their data directories.
 docker() {
   if [[ $1 == ps ]]; then
-    printf 'fixture-id\n'
+    printf '%s\n' fixture-id
+    [[ ${fixture_multiple:-0} == 1 ]] && printf '%s\n' other-id
   elif [[ $1 == inspect ]]; then
+    [[ ${2:-} == -f ]] || return 0
     case ${3:-} in
-      *'.Mounts'*) printf '%s\n' "$FIXTURE_BACKUP_DATA_DIR" ;;
+      *'.Mounts'*)
+        if [[ ${4:-} == fixture-id ]]; then printf '%s\n' "$VW_DATA_DIR"; else printf '%s\n' "$OTHER_DATA_DIR"; fi
+        ;;
       *'.Config.Image'*) printf 'vaultwarden/server:alpine\n' ;;
-      *'.Name'*) printf '/fixture-container\n' ;;
+      *'.Name'*)
+        if [[ ${4:-} == fixture-id ]]; then printf '/fixture-container\n'; else printf '/other-container\n'; fi
+        ;;
+      *'.State.Health.Status'*) printf 'healthy\n' ;;
     esac
+  elif [[ $1 == restart || $1 == exec ]]; then
+    return 0
   else
     return 1
   fi
 }
-printf 'DATA_DIR=%q\nVW_DATA_DIR=%q\n' "$VW_DATA_DIR" "$T/other" >"$VBM_CONF"
-detect_instance >/dev/null || { echo "FAIL 未使用 vbm 的 DATA_DIR 识别实例"; fail=1; }
-[[ $VW_CONTAINER == fixture-container && $VW_DATA_DIR -ef $FIXTURE_BACKUP_DATA_DIR ]] || { echo "FAIL vbm 配置的数据目录没有匹配到唯一实例"; fail=1; }
 
-printf 'PRIMARY_TARGET=%q\nBACKUP_TARGET=%q\nDATA_DIR=%q\nVW_DATA_DIR=%q\n' webdav github "$VW_DATA_DIR/." "$T/other" >"$VBM_CONF"
-vbm_backup_before_change >/dev/null || { echo "FAIL 同一备份目录未通过校验"; fail=1; }
-printf 'PRIMARY_TARGET=%q\nBACKUP_TARGET=%q\nDATA_DIR=%q\n' '' webdav "$VW_DATA_DIR" >"$VBM_CONF"
-vbm_backup_before_change >/dev/null || { echo "FAIL 空主目标没有回落到 BACKUP_TARGET"; fail=1; }
-printf 'DATA_DIR=%q\n' "$VW_DATA_DIR" >"$VBM_CONF"
-vbm_backup_before_change >/dev/null || { echo "FAIL 缺省备份目标没有回落到 github"; fail=1; }
-[[ $(cat "$VBM_RUNS/calls" 2>/dev/null) == $'webdav\nwebdav\ngithub' ]] || { echo "FAIL 没有按 vbm 的优先级选择备份目标"; fail=1; }
+printf 'DATA_DIR=%q\n' "$VBM_DATA_DIR" >"$VBM_CONF"
+detect_instance >/dev/null || fail 'vhm 未从唯一 Docker 候选识别实例'
+[[ $VW_CONTAINER == fixture-container && $VW_DATA_DIR -ef "$T/selected vaultwarden" ]] ||
+  fail 'vhm 选择了 vbm DATA_DIR 而不是唯一 Docker 候选'
+fixture_multiple=1
+if detect_instance >/dev/null 2>&1; then fail 'vbm DATA_DIR 替多个 Docker 候选消除了实例歧义'; fi
+unset fixture_multiple
 
-FIXTURE_BACKUP_DATA_DIR="$T/other" vbm_backup_before_change >/dev/null 2>&1 && { echo "FAIL 实际备份了其他实例也通过了校验"; fail=1; }
-FIXTURE_BACKUP_VERIFIED=false vbm_backup_before_change >/dev/null 2>&1 && { echo "FAIL 远端备份核验失败也通过了校验"; fail=1; }
-FIXTURE_BACKUP_EXIT=75 vbm_backup_before_change >/dev/null 2>&1 && { echo "FAIL 备份锁被占用也通过了校验"; fail=1; }
-
-flock() {
-  if [[ $# == 3 && $1 == -w && $2 == 30 && $3 == 8 ]]; then
-    command flock -n 8
-  else
-    command flock "$@"
-  fi
-}
-
-selected_data=$VW_DATA_DIR
-load_instance() { VW_DATA_DIR=$selected_data VW_CONTAINER=fixture; }
-vw_restart_check() {
-  printf '%s\n' "$VW_DATA_DIR" >>"$T/restarts"
-  if command flock -n "$VBM_LOCK" true; then
-    echo "FAIL 重启 Vaultwarden 时未持有 vbm 锁"
-    return 1
-  fi
-  [[ $(vw_cfg signups_allowed) == true ]]
-}
-
-config_file="$VW_DATA_DIR/config.json"
-printf '{"signups_allowed": true}\n' >"$config_file"
-change_begin "手动回滚测试" vw || exit 1
-change_track "$config_file" || exit 1
-printf '{"signups_allowed": false}\n' >"$config_file"
+# Rollback records remain bound to their original instance. A mismatch must
+# leave both the saved config and record status untouched, without restarting.
+rollback_source="$T/rollback source"
+rollback_other="$T/rollback other"
+mkdir -p "$rollback_source" "$rollback_other"
+printf '{"signups_allowed": false}\n' >"$rollback_source/config.json"
+printf '{"signups_allowed": true}\n' >"$rollback_other/config.json"
+selected_data=$rollback_source
+change_begin '跨实例回滚必须拒绝' vw || exit 1
+change_track "$rollback_source/config.json" || exit 1
 change_status applied || exit 1
-{
-  command flock -n 6 || exit 1
-  change_rollback "$CHG_ID" >/dev/null 2>&1 && { echo "FAIL 备份进行时允许了手动回滚"; fail=1; }
-} 6>"$VBM_LOCK"
-[[ $(vw_cfg signups_allowed) == false && $(cat "$CHG_DIR/status") == applied ]] || { echo "FAIL 锁被占用时改动了配置或记录"; fail=1; }
-selected_data="$T/other"
-printf '{"signups_allowed": true}\n' >"$selected_data/config.json"
-change_rollback "$CHG_ID" >/dev/null 2>&1 && { echo "FAIL 允许回滚其他 Vaultwarden 实例的记录"; fail=1; }
-[[ $(vw_cfg signups_allowed) == false && $(cat "$CHG_DIR/status") == applied && ! -e $T/restarts ]] || { echo "FAIL 实例不匹配时修改了配置或记录，或重启了容器"; fail=1; }
-command flock -n "$VBM_LOCK" true || { echo "FAIL 拒绝回滚后仍持有 vbm 锁"; fail=1; }
-selected_data="$VW_DATA_DIR/."
-mv -- "$config_file" "$T/previous-config" || exit 1
-change_rollback "$CHG_ID" >/dev/null || { echo "FAIL 相同数据目录的手动回滚失败"; fail=1; }
-[[ $(vw_cfg signups_allowed) == true && $(cat "$CHG_DIR/status") == rolled_back ]] || { echo "FAIL 手动回滚未恢复原设置"; fail=1; }
-command flock -n "$VBM_LOCK" true || { echo "FAIL 手动回滚结束后仍持有 vbm 锁"; fail=1; }
+restart_calls=0
+selected_data=$rollback_other
+if change_rollback "$CHG_ID" >/dev/null 2>&1; then fail '允许了其他实例对变更记录的回滚'; fi
+[[ $(cat "$rollback_source/config.json") == '{"signups_allowed": false}' &&
+   $(cat "$CHG_DIR/status") == applied && $restart_calls == 0 ]] ||
+  fail '实例不匹配时改动了配置/记录，或重启了容器'
 
-(
-  vw_apply "自动回滚测试" $'signups_allowed\tfalse' >/dev/null && exit 1
-  [[ $(vw_cfg signups_allowed) == true && $(cat "$CHG_DIR/status") == rolled_back ]] || exit 1
-  command flock -n "$VBM_LOCK" true || exit 1
-  printf 'stderr remains open\n' >&2
-) 2>"$T/diagnostics" || { echo "FAIL 自动回滚未复用并释放 vbm 锁"; fail=1; }
-grep -Fxq 'stderr remains open' "$T/diagnostics" || { echo "FAIL 释放备份锁后标准错误被重定向"; fail=1; }
+# Manual rollback must also work while vbm owns its own lock, and must not
+# alter that lock. Successful rollback restores the original setting/status.
+manual_data="$T/manual rollback"
+mkdir -p "$manual_data"
+printf '{"signups_allowed": true}\n' >"$manual_data/config.json"
+selected_data=$manual_data
+change_begin '手动回滚测试' vw || exit 1
+change_track "$manual_data/config.json" || exit 1
+printf '{"signups_allowed": false}\n' >"$manual_data/config.json"
+change_status applied || exit 1
+expected_signups=true
+restart_calls=0
+rm -f -- "$VBM_RUNS/unexpected-worker-call"
+hold_vbm_lock || { echo 'FAIL 无法建立手动回滚锁测试夹具'; exit 1; }
+change_rollback "$CHG_ID" >/dev/null || fail 'vbm 锁被占用时手动回滚失败'
+[[ $(<"$VBM_LOCK") == vbm-lock-sentinel ]] || fail '手动回滚覆盖或截断了 vbm 锁文件'
+release_vbm_lock
+[[ $(vw_cfg signups_allowed) == true && $(cat "$CHG_DIR/status") == rolled_back ]] ||
+  fail '手动回滚没有恢复配置并记录 rolled_back'
+[[ $restart_calls == 1 ]] || fail '手动回滚没有恰好重启并检查一次 Vaultwarden'
+assert_no_worker_call '手动回滚'
 
-(
-  # Keep the fixture independent of whether the test host has its own vbm command.
-  command() {
-    if [[ $# == 2 && $1 == -v && $2 == vbm ]]; then
-      [[ ${fixture_vbm_command:-false} == true ]]
-    else
-      builtin command "$@"
-    fi
-  }
-  confirm_yes() { return 1; }
-  vw_restart_check() { printf '%s\n' "$VW_DATA_DIR" >>"$T/uninstalled-restarts"; }
-  VBM_CONF="$T/absent.conf"
-  VBM_WORKER="$T/absent-worker.sh"
-  VBM_LOCK="$T/absent.lock"
-  vbm_calls=$(cat "$VBM_RUNS/calls") || exit 1
+# If the post-change health check fails, vw_apply still restores the original
+# config and restarts it; this recovery path must not rely on vbm's lock.
+auto_data="$T/automatic rollback"
+mkdir -p "$auto_data"
+printf '{"signups_allowed": true}\n' >"$auto_data/config.json"
+selected_data=$auto_data
+expected_signups=true
+restart_calls=0
+fail_first_restart=1
+hold_vbm_lock || { echo 'FAIL 无法建立自动回滚锁测试夹具'; exit 1; }
+if vw_apply '健康检查失败后自动恢复' $'signups_allowed\tfalse' >/dev/null 2>&1; then
+  fail 'Vaultwarden 健康检查失败时 vw_apply 返回成功'
+fi
+[[ $(<"$VBM_LOCK") == vbm-lock-sentinel ]] || fail '自动回滚覆盖或截断了 vbm 锁文件'
+release_vbm_lock
+fail_first_restart=0
+[[ $(vw_cfg signups_allowed) == true && $(cat "$CHG_DIR/status") == rolled_back &&
+   $restart_calls == 2 ]] || fail '健康检查失败后没有恢复旧配置、标记回滚并再次检查服务'
+assert_no_worker_call '健康检查失败自动回滚'
 
-  fixture_vbm_command=true
-  if vbm_backup_before_change >/dev/null 2>&1; then echo "FAIL 只有 vbm 命令时跳过了备份"; exit 1; fi
-  fixture_vbm_command=false
-  ln -s -- "$T/missing" "$VBM_CONF" || exit 1
-  if vbm_backup_before_change >/dev/null 2>&1; then echo "FAIL vbm 配置是失效链接时跳过了备份"; exit 1; fi
-  rm -- "$VBM_CONF" || exit 1
-  cp -- "$T/vbm.conf" "$VBM_CONF" || exit 1
-  VBM_WORKER="$T/absent-worker.sh"
-  if vw_apply "不完整安装测试" $'signups_allowed\tfalse' >/dev/null 2>&1; then echo "FAIL vbm 已配置但缺少脚本时继续了修改"; exit 1; fi
-  [[ $(vw_cfg signups_allowed) == true && ! -e $T/uninstalled-restarts ]] || exit 1
-  rm -- "$VBM_CONF" || exit 1
+# Exercise the actual DOMAIN confirmation/CLI path with a fixture common file,
+# mocked Docker, and one yes response. This proves users see the reminder at
+# the point where a Vaultwarden setting is changed.
+domain_data="$T/domain data"
+mkdir -p "$domain_data"
+printf '{"signups_allowed": true}\n' >"$domain_data/config.json"
+printf 'VW_DATA_DIR="%s"\nVW_CONTAINER=fixture\n' "$domain_data" >"$VH_CONF"
+# The real CLI derives its common path from its own directory, so stage a copy
+# there and let the fixture common source the real project's libraries.
+mkdir -p "$T/domain-cli"
+cp scripts/vh-vaultwarden.sh "$T/domain-cli/vh-vaultwarden.sh"
+cat >"$T/domain-cli/vh-common.sh" <<'SH'
+VH_DIR="$DOMAIN_TEST_REPO/scripts"
+source "$VH_DIR/vh-common.sh"
+need_root() { :; }
+with_lock() { "$@"; }
+SH
+export DOMAIN_TEST_REPO="$PWD"
+export -f docker
+rm -f -- "$VBM_RUNS/unexpected-worker-call"
+screen=$(printf 'https://vault.example.test\nyes\n' | bash "$T/domain-cli/vh-vaultwarden.sh" domain-set 2>&1) || {
+  printf 'FAIL DOMAIN CLI 返回错误：\n%s\n' "$screen" >&2
+  fail=1
+}
+[[ $screen == *'建议先前往 vbm 手动备份数据'* && $screen == *'vhm 不会自动备份'* ]] ||
+  fail 'DOMAIN 修改确认没有显示手动 vbm 备份提醒'
+[[ $(VW_DATA_DIR="$domain_data" vw_cfg domain) == 'https://vault.example.test' ]] ||
+  fail 'DOMAIN CLI 没有应用用户确认的地址'
+assert_no_worker_call 'DOMAIN 修改'
 
-  vw_apply "未安装 vbm 测试" $'signups_allowed\tfalse' </dev/null >/dev/null || exit 1
-  [[ $(vw_cfg signups_allowed) == false && $(cat "$CHG_DIR/status") == applied &&
-    $(cat "$T/uninstalled-restarts") == "$VW_DATA_DIR" && $(cat "$VBM_RUNS/calls") == "$vbm_calls" && ! -e $VBM_LOCK ]]
-) || { echo "FAIL vbm 未安装时没有直接跳过备份并记录变更"; fail=1; }
-
-((fail == 0)) && echo "PASS vbm-backup"
+((fail == 0)) && echo 'PASS vbm-backup'
 exit "$fail"

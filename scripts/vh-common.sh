@@ -50,9 +50,7 @@ SYSCTL_PARAMS=(
 )
 
 VBM_CONF=${VBM_CONF:-/etc/vaultwarden-backup.conf}
-VBM_LOCK=${VBM_LOCK:-/run/lock/vaultwarden-backup.lock}
 VBM_WORKER=${VBM_WORKER:-/usr/local/sbin/vw-backup.sh}
-VBM_RUNS=${VBM_RUNS:-/var/lib/vaultwarden-backup/runs}
 
 if [[ -t 1 ]]; then
   C_R=$'\e[31m' C_G=$'\e[32m' C_Y=$'\e[33m' C_B=$'\e[36m' C_D=$'\e[2m' C_0=$'\e[0m'

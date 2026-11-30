@@ -149,7 +149,7 @@ run_hooks() { # run_hooks 记录目录 钩子...
 
 # 回滚一条变更；按记录加锁，重复调用无副作用（守护定时器与前台可能同时触发）
 change_rollback() {
-  local id=$1 d="$VH_CHANGES/$1" st hooks newer rc=0 acquired_vbm=0
+  local id=$1 d="$VH_CHANGES/$1" st hooks newer rc=0
   [[ $id =~ ^[0-9]{8}-[0-9]{6}-[0-9]+$ && -d $d ]] || { log_err "找不到变更记录：$id"; return 1; }
   exec 7>"$d/.lock" || return 1
   flock -w 60 7 || { log_err "变更 $id 正在被处理"; exec 7>&-; return 1; }
@@ -172,23 +172,17 @@ change_rollback() {
   hooks=$(change_meta "$id" HOOKS)
   if [[ " $hooks " == *" vw "* || " $hooks " == *" vw-permissions "* ]]; then
     local recorded_config current_config VW_DATA_DIR=${VW_DATA_DIR:-} VW_CONTAINER=${VW_CONTAINER:-}
-    if [[ ${2:-} != vbm-lock-held ]]; then
-      vbm_lock_hold || { exec 7>&-; return 1; }
-      acquired_vbm=1
-    fi
     if [[ " $hooks " == *" vw "* ]]; then
       if ! recorded_config=$(awk -F '\t' 'NR == 1 && NF == 5 { path = $5 } END { if (NR != 1 || path == "") exit 1; print path }' "$d/files.tsv" 2>/dev/null) ||
         ! load_instance || ! current_config=$(vw_config_path "$VW_DATA_DIR") ||
         [[ $recorded_config != /* || ${recorded_config##*/} != config.json ||
           $(vw_config_path "${recorded_config%/*}") != "$current_config" ]]; then
         log_err "无法确认变更 $id 属于当前 Vaultwarden 实例，未恢复文件。请在 $VH_CONF 中将 VW_DATA_DIR 指回原实例，运行 [01] 后重试。"
-        if ((acquired_vbm)); then vbm_lock_release; fi
         exec 7>&-
         return 1
       fi
     elif ! load_instance || ! vw_permissions_restore "$d" guard >/dev/null; then
       log_err "无法确认权限变更 $id 属于当前 Vaultwarden 数据目录，未恢复权限。请核对 $VH_CONF 中的 VW_DATA_DIR 后重试。"
-      if ((acquired_vbm)); then vbm_lock_release; fi
       exec 7>&-
       return 1
     fi
@@ -200,7 +194,6 @@ change_rollback() {
   fi
   # shellcheck disable=SC2086
   run_hooks "$d" $hooks || rc=1
-  if ((acquired_vbm)); then vbm_lock_release; fi
   if ((rc == 0)); then
     change_write_status "$d" rolled_back || { log_err "变更 $id 的文件已恢复，但无法记录回滚状态"; exec 7>&-; return 1; }
   else

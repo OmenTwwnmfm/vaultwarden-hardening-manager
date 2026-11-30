@@ -99,7 +99,11 @@ do_rollback() {
   if [[ " $(change_meta "$id" HOOKS) " == *" sshd "* ]]; then
     log_warn "这是一条 SSH 相关变更。回滚后请保持当前窗口，另开窗口确认还能登录。"
   fi
-  confirm_yes "确认回滚「$(change_meta "$id" DESC)」？" || return 0
+  local prompt="确认回滚「$(change_meta "$id" DESC)」？"
+  if [[ " $(change_meta "$id" HOOKS) " == *" vw "* || " $(change_meta "$id" HOOKS) " == *" vw-permissions "* ]]; then
+    prompt+=" $(vw_backup_reminder)"
+  fi
+  confirm_yes "$prompt" || return 0
   change_rollback "$id"
 }
 
@@ -181,7 +185,14 @@ menu() {
 case ${1:-menu} in
   menu) need_root; with_lock menu ;;
   list) show_list || true ;;
-  rollback) need_root; [[ -n ${2:-} ]] || die "用法：vhm rollback <变更ID>"; with_lock change_rollback "$2" ;;
+  rollback)
+    need_root
+    [[ -n ${2:-} ]] || die "用法：vhm rollback <变更ID>"
+    if [[ " $(change_meta "$2" HOOKS) " == *" vw "* || " $(change_meta "$2" HOOKS) " == *" vw-permissions "* ]]; then
+      log_warn "$(vw_backup_reminder)"
+    fi
+    with_lock change_rollback "$2"
+    ;;
   # 由 systemd-run 定时器调用（保护时间到）与开机回滚服务调用（保护期内重启）
   auto-rollback) with_lock_wait 300 change_auto_rollback "${2:-}" ;;
   boot-rollback) need_root; with_lock_wait 300 change_boot_rollback ;;

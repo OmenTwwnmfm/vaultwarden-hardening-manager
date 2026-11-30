@@ -24,7 +24,7 @@
 
 `vhm` 用来加固已运行的 Vaultwarden 和它所在的 VPS。先做一次只读体检，看看哪些端口对外开放、SSH 怎么验证登录、Fail2Ban 是否运行；体检结束后可逐项打开相应向导处理可管理的问题。改 SSH 端口或登录方式时，向导会先备份配置并启用自动回滚保护。
 
-1Panel 继续负责部署、HTTPS 证书和反向代理；`vhm` 负责安全加固和 Vaultwarden 应用设置；兄弟项目 [vaultwarden-backup-manager](https://github.com/OmenTwwnmfm/vaultwarden-backup-manager)（`vbm`）负责备份与恢复。检测到完整安装的 `vbm` 时，`vhm` 在修改 Vaultwarden 设置之前会先调用它备份。
+1Panel 继续负责部署、HTTPS 证书和反向代理；`vhm` 负责安全加固和 Vaultwarden 应用设置；兄弟项目 [vaultwarden-backup-manager](https://github.com/OmenTwwnmfm/vaultwarden-backup-manager)（`vbm`）负责备份与恢复。修改 Vaultwarden 前，`vhm` 只会提醒你前往 `vbm` 手动备份，不会自动调用备份任务。
 
 **当前版本：[`v0.6.0`](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/releases/tag/v0.6.0)。** 启动和 `[27]` 检查源码更新时，先显示当前版本、目标版本和更新内容，输入 `yes` 才更新。历次变更见[更新日志](CHANGELOG.md)。
 
@@ -157,16 +157,15 @@ sudo bash ./run.sh
 - **`[22] → [9]` 数据目录权限**：预览并移除数据目录及已知敏感直接子项的组和其他用户权限。不会递归或改变属主；可在 `[25]` 恢复。
 - 设置写入数据目录的 `config.json`，与在 `/admin` 页面保存的效果相同。它优先于 1Panel 应用参数，且 1Panel 升级或重建应用时不会被覆盖。`[18]` 显示每项的实际生效值和来源。
 
-### 修改前自动备份
+### 修改前备份提醒
 
 每次修改 Vaultwarden 应用设置：
 
-1. 检测到 vbm 的配置和备份脚本后，先调用 vbm 做一次完整备份（Vaultwarden 可能短暂停止）。备份配置和本次备份结果中的 `DATA_DIR` 必须与当前 Vaultwarden 实例的数据目录相同；本地校验、服务恢复、远端核验全部通过才继续。vbm 正在执行定时备份或校验失败时会停止，不会修改。
-2. vbm 已安装时，修改期间持有它的锁，避免定时备份在重启容器时介入。
-3. 保存原 `config.json` → 原子写入（权限 `600`）→ 重启容器 → 等待健康检查（最长 120 秒）。
-4. 健康检查失败自动恢复原 `config.json` 并再次重启。
+1. 确认修改前，vhm 会提醒你前往 `vbm` 手动执行一次完整备份。vhm 不会自动调用 vbm、不等待备份结果，也不会持有 vbm 的锁；请在备份完成后再继续。
+2. 保存原 `config.json` 或原权限 → 原子写入或收紧权限 → 重启容器 → 等待健康检查（最长 120 秒）。
+3. 健康检查失败自动恢复原 `config.json` 或权限并再次重启。
 
-如果 `vbm` 命令、备份配置和脚本都不存在，操作只需确认一次，随后跳过 Vaultwarden 完整备份。检测到 vbm 但缺少配置或脚本时，停止修改并提示修复。收紧数据目录权限也遵循这条规则。即使跳过完整备份，vhm 仍会保存原 `config.json` 或文件权限供回滚，并在重启后检查 Vaultwarden 是否恢复运行。
+未安装 vbm 也不阻止 vhm 修改；只是无法获得备份副本。vhm 始终保存自己的变更记录供 `[25]` 回滚。收紧数据目录权限同样遵循此提醒流程。
 
 ### 系统加固
 
@@ -230,7 +229,7 @@ sudo bash ./run.sh
 
 **提示「发现多个候选实例」？** 在 `/etc/vaultwarden-hardening.conf` 中填写 `VW_DATA_DIR`（容器 `/data` 对应的主机路径），再运行 `[01]`。
 
-**vhm 和 vbm 的数据目录配置项一样吗？** 不一样。vhm 的 `/etc/vaultwarden-hardening.conf` 使用 `VW_DATA_DIR`；vbm 的 `/etc/vaultwarden-backup.conf` 使用 `DATA_DIR`。两者应指向同一个 Vaultwarden 数据目录。
+**vhm 和 vbm 的数据目录配置项一样吗？** 不一样。vhm 的 `/etc/vaultwarden-hardening.conf` 使用 `VW_DATA_DIR`；vbm 的 `/etc/vaultwarden-backup.conf` 使用 `DATA_DIR`。如果要在 vbm 中手动备份当前实例，两者应指向同一个 Vaultwarden 数据目录；vhm 不会读取 vbm 配置或自动启动备份。
 
 ## 安全声明
 

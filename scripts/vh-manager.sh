@@ -38,11 +38,11 @@ first_setup_apply() {
     log_warn "未检测到 1pctl，1Panel 面板相关功能不可用"
   fi
   if vbm_installed; then
-    log_ok "已检测到 vbm：修改 Vaultwarden 设置前会自动调用它做完整备份"
+    log_ok "已检测到 vbm：建议在修改 Vaultwarden 设置前前往 vbm 手动备份"
   elif vbm_uninstalled; then
-    log_warn "未检测到 vbm（vaultwarden-backup-manager），建议先安装再修改 Vaultwarden 设置"
+    log_warn "未检测到 vbm（vaultwarden-backup-manager），建议安装并配置数据备份"
   else
-    log_err "检测到 vbm 安装不完整；修复配置和 worker 后才能修改 Vaultwarden 设置"
+    log_warn "检测到 vbm 安装不完整；如需使用 vbm 备份，请先检查其配置和备份脚本"
   fi
 }
 

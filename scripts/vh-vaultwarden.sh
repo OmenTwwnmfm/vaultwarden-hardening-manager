@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Vaultwarden 管理：状态、注册、后台 ADMIN、用户列表、安全选项
 # 所有修改写入数据目录的 config.json（优先于 1Panel 应用参数，且 1Panel 升级/重建不会覆盖）
-# 修改流程：若已安装 vbm 则完整备份 → 记录原 config.json → 写入 → 重启容器 → 健康检查；失败自动恢复
+# 修改流程：提醒手动备份 → 记录原 config.json → 写入 → 重启容器 → 健康检查；失败自动恢复
 set -Euo pipefail
 VH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # shellcheck source=scripts/vh-common.sh
@@ -12,16 +12,7 @@ need_instance() {
 }
 
 confirm_vw_change() {
-  local backup
-  if vbm_installed; then
-    backup="修改前会调用 vbm 完整备份"
-  elif vbm_uninstalled; then
-    backup="未安装 vbm，将跳过 Vaultwarden 完整备份"
-  else
-    vbm_incomplete_error
-    return 1
-  fi
-  confirm_yes "$1？$backup。修改后会重启 Vaultwarden 并检查服务。"
+  confirm_yes "$1？$(vw_backup_reminder)修改后会重启 Vaultwarden 并检查服务。"
 }
 
 onoff() { [[ $1 == true ]] && echo 开启 || echo 关闭; }
@@ -303,16 +294,13 @@ set_data_permissions() (
     *) return 1 ;;
   esac
   confirm_vw_change "收紧以上数据路径权限" || return 0
-  vbm_backup_before_change || return 1
-  vbm_lock_hold || return 1
-  change_begin "收紧 Vaultwarden 数据目录敏感路径权限" vw-permissions || { vbm_lock_release; return 1; }
+  change_begin "收紧 Vaultwarden 数据目录敏感路径权限" vw-permissions || return 1
   if ! vw_permissions_apply "$CHG_DIR"; then
     if [[ -f $CHG_DIR/permissions.json ]]; then
-      change_rollback "$CHG_ID" vbm-lock-held || log_err "权限修改未能自动恢复，请在 [25] 重试"
+      change_rollback "$CHG_ID" || log_err "权限修改未能自动恢复，请在 [25] 重试"
     else
       change_status rolled_back || log_err "无法关闭未应用的权限变更记录，请在 [25] 检查"
     fi
-    vbm_lock_release
     return 1
   fi
   if vw_restart_check; then
@@ -320,10 +308,9 @@ set_data_permissions() (
     log_ok "数据路径权限已收紧（变更 $CHG_ID，可在 [25] 回滚）"
   else
     log_err "重启或健康检查失败，正在恢复原权限并重启 Vaultwarden……"
-    change_rollback "$CHG_ID" vbm-lock-held || { log_err "权限回滚失败，请立即在 [25] 重试"; rc=1; }
+    change_rollback "$CHG_ID" || { log_err "权限回滚失败，请立即在 [25] 重试"; rc=1; }
     rc=1
   fi
-  vbm_lock_release
   return "$rc"
 )
 
