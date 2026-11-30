@@ -99,7 +99,8 @@ do_rollback() {
   if [[ " $(change_meta "$id" HOOKS) " == *" sshd "* ]]; then
     log_warn "这是一条 SSH 相关变更。回滚后请保持当前窗口，另开窗口确认还能登录。"
   fi
-  local prompt="确认回滚「$(change_meta "$id" DESC)」？"
+  local prompt
+  prompt="确认回滚「$(change_meta "$id" DESC)」？"
   if [[ " $(change_meta "$id" HOOKS) " == *" vw "* || " $(change_meta "$id" HOOKS) " == *" vw-permissions "* ]]; then
     prompt+=" $(vw_backup_reminder)"
   fi

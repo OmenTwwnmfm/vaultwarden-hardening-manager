@@ -33,6 +33,7 @@ jobs:
             --cap-add SYS_PTRACE \
             --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace,readonly" \
             --workdir /workspace \
+            --env TEST_IMAGE="$TEST_IMAGE" \
             --env VHM_ACCESS_INTEGRATION=1 \
             "$TEST_IMAGE" bash -euc '
               export DEBIAN_FRONTEND=noninteractive
@@ -43,7 +44,7 @@ jobs:
                   /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list 2>/dev/null || true
               fi
               apt-get update -qq -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 >/dev/null
-              apt-get install -y --no-install-recommends bash ca-certificates git openssh-server openssh-client libpam-google-authenticator sudo python3 python3-venv util-linux procps >/dev/null
+              apt-get install -y -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 --no-install-recommends bash ca-certificates git openssh-server openssh-client libpam-google-authenticator sudo python3 python3-venv util-linux procps >/dev/null
               python3 -m venv /opt/vhm-auth-python
               /opt/vhm-auth-python/bin/pip --disable-pip-version-check --quiet install "paramiko>=3,<4"
               export PATH=/opt/vhm-auth-python/bin:$PATH
