@@ -39,8 +39,10 @@ first_setup_apply() {
   fi
   if vbm_installed; then
     log_ok "已检测到 vbm：修改 Vaultwarden 设置前会自动调用它做完整备份"
-  else
+  elif vbm_uninstalled; then
     log_warn "未检测到 vbm（vaultwarden-backup-manager），建议先安装再修改 Vaultwarden 设置"
+  else
+    log_err "检测到 vbm 安装不完整；修复配置和 worker 后才能修改 Vaultwarden 设置"
   fi
 }
 

@@ -283,7 +283,7 @@ check_vw() {
     (((8#$m & 8#077) != 0)) && loose+=("${p#"$VW_DATA_DIR"/}:$m")
   done < <(vw_sensitive_paths)
   if ((${#loose[@]})); then chk warn "数据目录权限" "同组或其他用户可能访问：${loose[*]}" "使用体检后的按项处理或在 [22] 收紧权限" vw-permissions "收紧数据目录权限"; else chk ok "数据目录权限" "同组和其他用户无权限"; fi
-  if command -v vbm >/dev/null 2>&1 || vbm_installed; then
+  if vbm_installed; then
     local res st when
     res=/var/lib/vaultwarden-backup/last-result.env
     st=$(conf_get STATUS "$res" 2>/dev/null || true)
@@ -293,8 +293,10 @@ check_vw() {
       "") chk warn "备份（vbm）" "已安装，但没有备份记录" "在 vbm 中执行一次备份" ;;
       *) chk bad "备份（vbm）" "最近一次 $st：${when:-?}" "在 vbm 中查看备份日志" ;;
     esac
-  else
+  elif vbm_uninstalled; then
     chk bad "备份（vbm）" "未安装 vaultwarden-backup-manager" "安装 vbm 并配置自动备份"
+  else
+    chk bad "备份（vbm）" "vbm 安装不完整" "检查 vbm 配置和备份脚本"
   fi
 }
 

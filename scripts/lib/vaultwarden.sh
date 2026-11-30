@@ -20,9 +20,10 @@ vw_sensitive_paths() {
 
 # 实例识别：以 /data 主机挂载路径作为身份；多候选或缺失即停止
 detect_instance() {
-  local from_vbm want=${1:-}
-  from_vbm=$(conf_get VW_DATA_DIR "$VBM_CONF" 2>/dev/null || true)
-  [[ -n $want ]] && from_vbm=$want
+  local wanted=${1:-}
+  if [[ -z $wanted ]] && vbm_installed; then
+    wanted=$(vbm_read_value DATA_DIR "$VBM_CONF" || true)
+  fi
   local ids=()
   mapfile -t ids < <(docker ps -a --format '{{.ID}}' 2>/dev/null)
   local cands=() id src name img
@@ -35,16 +36,24 @@ detect_instance() {
     name=${name#/}
     cands+=("$name|$src")
   done
-  if [[ -n "$from_vbm" ]]; then
-    local c
-    for c in "${cands[@]}"; do
-      if [[ "${c#*|}" == "$from_vbm" ]]; then
-        VW_CONTAINER=${c%%|*}
-        VW_DATA_DIR=$from_vbm
-        return 0
-      fi
-    done
-    log_err "数据目录 $from_vbm 未找到对应容器，停止（不猜测）"
+  if [[ -n $wanted ]]; then
+    local c match=''
+    if [[ $wanted == /* && -d $wanted ]]; then
+      for c in "${cands[@]}"; do
+        [[ $wanted -ef ${c#*|} ]] || continue
+        if [[ -n $match ]]; then
+          log_err "多个 Vaultwarden 容器共用数据目录 $wanted，无法自动选择"
+          return 2
+        fi
+        match=$c
+      done
+    fi
+    if [[ -n $match ]]; then
+      VW_CONTAINER=${match%%|*}
+      VW_DATA_DIR=${match#*|}
+      return 0
+    fi
+    log_err "数据目录 $wanted 未找到对应容器，停止（不猜测）"
     return 2
   fi
   case ${#cands[@]} in
@@ -251,31 +260,106 @@ PY
 # ---------- vbm 备份 ----------
 vbm_installed() { [[ -f "$VBM_CONF" && -f "$VBM_WORKER" ]]; }
 
-# 修改 Vaultwarden 前调用 vbm 完整备份；本地校验、服务恢复、远端核验全部通过才返回 0
+vbm_uninstalled() {
+  [[ ! -e $VBM_CONF && ! -L $VBM_CONF && ! -e $VBM_WORKER && ! -L $VBM_WORKER ]] &&
+    ! command -v vbm >/dev/null 2>&1
+}
+
+vbm_status() {
+  if vbm_installed; then
+    printf '已安装'
+  elif vbm_uninstalled; then
+    printf '未安装'
+  else
+    printf '安装不完整'
+  fi
+}
+
+vbm_incomplete_error() {
+  log_err "检测到 vbm 安装不完整。请检查备份配置 $VBM_CONF 和备份脚本 $VBM_WORKER；本次未修改。"
+}
+
+# 只读解析 vbm 的 printf %q 赋值，不执行配置。未设置返回 1，无法解析返回 2。
+vbm_read_value() { # vbm_read_value KEY FILE
+  local key=$1 file=$2
+  [[ -f $file && -r $file ]] || return 2
+  python3 - "$file" "$key" <<'PY'
+import shlex
+import sys
+
+path, key = sys.argv[1:]
+prefix = key + "="
+try:
+    with open(path, encoding="utf-8") as stream:
+        lines = (line.lstrip(" \t") for line in stream)
+        values = [line[len(prefix):].rstrip("\r\n") for line in lines if line.startswith(prefix)]
+except (OSError, UnicodeError):
+    sys.exit(2)
+if not values:
+    sys.exit(1)
+# shlex does not decode Bash ANSI-C quoting. Stop on unsupported or ambiguous values.
+if len(values) != 1 or values[0].startswith("$'"):
+    sys.exit(2)
+if values[0] == "":
+    sys.exit(0)
+try:
+    parsed = shlex.split(values[0], comments=False, posix=True)
+except ValueError:
+    sys.exit(2)
+if len(parsed) != 1 or "\x00" in parsed[0] or "\r" in parsed[0] or "\n" in parsed[0]:
+    sys.exit(2)
+sys.stdout.write(parsed[0])
+PY
+}
+
+# 已安装 vbm 时，完整备份、本地校验、服务恢复、远端核验全部通过才继续修改。
 vbm_backup_before_change() {
   if ! vbm_installed; then
-    log_warn "未检测到 vbm（$VBM_WORKER），修改前无法做完整备份。"
-    echo "vhm 会记录本工具修改的配置或权限，可在菜单 [25] 回滚。"
-    confirm_yes "在没有完整备份的情况下继续修改？" || return 1
-    return 0
-  fi
-  local target backup_data run_id result rc=0 k
-  backup_data=$(conf_get VW_DATA_DIR "$VBM_CONF" || true)
-  if [[ $backup_data != /* || ! -d $backup_data || ! -d ${VW_DATA_DIR:-} || ! $backup_data -ef ${VW_DATA_DIR:-} ]]; then
-    log_err "无法确认 vbm 的备份目录与当前 Vaultwarden 实例一致。请核对 $VBM_CONF 中的 VW_DATA_DIR，本次未修改。"
+    if vbm_uninstalled; then
+      log_warn "未安装 vbm，跳过 Vaultwarden 完整备份；本次变更仍可在 [25] 回滚。"
+      return 0
+    fi
+    vbm_incomplete_error
     return 1
   fi
-  target=$(conf_get BACKUP_TARGET "$VBM_CONF" || true)
+  local target='' backup_data rc=0 run_id result receipt_data receipt_target key parse_rc k
+  backup_data=$(vbm_read_value DATA_DIR "$VBM_CONF") || {
+    log_err "无法从 $VBM_CONF 安全读取 vbm 的 DATA_DIR，本次未修改。"
+    return 1
+  }
+  if [[ $backup_data != /* || ! -d $backup_data || ! -d ${VW_DATA_DIR:-} || ! $backup_data -ef ${VW_DATA_DIR:-} ]]; then
+    log_err "无法确认 vbm 的 DATA_DIR 与当前 Vaultwarden 实例一致。请核对 $VBM_CONF 中的 DATA_DIR，本次未修改。"
+    return 1
+  fi
+  for key in PRIMARY_TARGET BACKUP_TARGET; do
+    if target=$(vbm_read_value "$key" "$VBM_CONF"); then
+      [[ -z $target ]] || break
+    else
+      parse_rc=$?
+      if ((parse_rc != 1)); then
+        log_err "无法从 $VBM_CONF 读取 $key，本次未修改。"
+        return 1
+      fi
+    fi
+  done
+  target=${target:-github}
   [[ $target == github || $target == webdav ]] || { log_err "无法从 $VBM_CONF 读取备份目标，未修改"; return 1; }
-  run_id="vhm-$(date '+%Y%m%d-%H%M%S')-$$"
+  run_id="vhm-$(date '+%Y%m%d-%H%M%S-%N')-$BASHPID"
   result="$VBM_RUNS/$run_id.env"
-  log_info "修改前先调用 vbm 完整备份（目标：$target），Vaultwarden 会短暂停止……"
-  VW_RUN_ID="$run_id" bash "$VBM_WORKER" "$target" || rc=$?
+  log_info "修改前先调用 vbm 完整备份（目标：$target）……"
+  VW_RUN_ID="$run_id" VW_CONFIG_FILE="$VBM_CONF" VW_LOCK_FILE="$VBM_LOCK" bash "$VBM_WORKER" "$target" || rc=$?
   if ((rc == 75)); then
     log_err "vbm 正在执行定时备份或恢复，本次未修改。请等它结束后重试。"
     return 1
   fi
-  if ((rc == 0)) && [[ -f $result ]]; then
+  if ((rc == 0)); then
+    if [[ ! -f $result ]]; then
+      log_err "vbm 未写入本次备份结果（运行 ID：$run_id），本次未修改。"
+      return 1
+    fi
+    receipt_data=$(vbm_read_value DATA_DIR "$result") || rc=1
+    receipt_target=$(vbm_read_value BACKUP_TARGET "$result") || rc=1
+    [[ $receipt_data == /* && -d $receipt_data && $receipt_data -ef $VW_DATA_DIR && $receipt_target == "$target" ]] || rc=1
     for k in STATUS=success "RUN_ID=$run_id" LOCAL_VERIFIED=true SERVICE_RESTORED=true REMOTE_VERIFIED=true; do
       grep -Fxq "$k" "$result" || { rc=1; break; }
     done
@@ -298,9 +382,7 @@ vbm_lock_hold() {
 }
 vbm_lock_release() { exec 8>&-; }
 
-# vw_apply 描述 更新行（格式见 vw_config_write）。更新内容按参数传入，保证标准输入仍是终端，
-# 以便 vbm 未安装时还能交互确认。
-# 流程：vbm 备份 → 记录 config.json → 写入 → 重启 → 健康检查；失败自动回滚。
+# vw_apply 描述 更新行（格式见 vw_config_write）。已安装 vbm 时先备份，再写入并检查；失败自动回滚。
 vw_apply() {
   local desc=$1 updates=$2 rc=0 config current
   load_instance || return 1
@@ -308,11 +390,11 @@ vw_apply() {
   vbm_backup_before_change || return 1
   vbm_lock_hold || return 1
   if ! load_instance || ! current=$(vw_config_path "$VW_DATA_DIR") || [[ $current != "$config" ]]; then
-    log_err "备份后无法确认 Vaultwarden 配置路径，未修改"
+    log_err "修改前复核 Vaultwarden 配置路径失败，本次未修改"
     vbm_lock_release
     return 1
   fi
-  change_begin "$desc" vw
+  change_begin "$desc" vw || { vbm_lock_release; return 1; }
   if ! change_track "$config" || ! printf '%s\n' "$updates" | vw_config_write; then
     change_status rolled_back
     vbm_lock_release

@@ -72,6 +72,7 @@ stat() {
   fi
 }
 vbm_installed() { return 1; }
+vbm_uninstalled() { return 0; }
 SH
 
 cat >"$T/action.sh" <<'SH'

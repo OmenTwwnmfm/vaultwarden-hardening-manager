@@ -16,7 +16,7 @@ yn() { if "$@" >/dev/null 2>&1; then echo 是; else echo 否; fi; }
   echo "- systemd：$(systemctl --version 2>/dev/null | sed -n 1p)"
   echo "- Docker：$(docker version -f '{{.Server.Version}}' 2>/dev/null || echo 不可用)"
   echo "- 1Panel：$([[ -d /opt/1panel ]] && echo 已检测 || echo 未检测)"
-  echo "- vbm：$(vbm_installed && echo 已安装 || echo 未安装)"
+  echo "- vbm：$(vbm_status)"
   echo "- 时间同步：$(timedatectl show -p NTPSynchronized --value 2>/dev/null || echo 未知)"
   echo
   echo "### SSH"

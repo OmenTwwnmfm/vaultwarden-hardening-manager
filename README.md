@@ -24,7 +24,7 @@
 
 `vhm` 用来加固已运行的 Vaultwarden 和它所在的 VPS。先做一次只读体检，看看哪些端口对外开放、SSH 怎么验证登录、Fail2Ban 是否运行；体检结束后可逐项打开相应向导处理可管理的问题。改 SSH 端口或登录方式时，向导会先备份配置并启用自动回滚保护。
 
-1Panel 继续负责部署、HTTPS 证书和反向代理；`vhm` 负责安全加固和 Vaultwarden 应用设置；兄弟项目 [vaultwarden-backup-manager](https://github.com/OmenTwwnmfm/vaultwarden-backup-manager)（`vbm`）负责备份与恢复。安装了 `vbm` 时，`vhm` 在修改 Vaultwarden 设置之前会先调用它备份。
+1Panel 继续负责部署、HTTPS 证书和反向代理；`vhm` 负责安全加固和 Vaultwarden 应用设置；兄弟项目 [vaultwarden-backup-manager](https://github.com/OmenTwwnmfm/vaultwarden-backup-manager)（`vbm`）负责备份与恢复。检测到完整安装的 `vbm` 时，`vhm` 在修改 Vaultwarden 设置之前会先调用它备份。
 
 **当前版本：[`v0.6.0`](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/releases/tag/v0.6.0)。** 启动和 `[27]` 检查源码更新时，先显示当前版本、目标版本和更新内容，输入 `yes` 才更新。历次变更见[更新日志](CHANGELOG.md)。
 
@@ -161,12 +161,12 @@ sudo bash ./run.sh
 
 每次修改 Vaultwarden 应用设置：
 
-1. 先调用 vbm 做一次完整备份（Vaultwarden 会短暂停止）。本地校验、服务恢复、远端核验全部通过才继续；vbm 正在执行定时备份时直接放弃，不会修改。
-2. 修改期间持有 vbm 的锁，避免定时备份在重启容器时介入。
+1. 检测到 vbm 的配置和备份脚本后，先调用 vbm 做一次完整备份（Vaultwarden 可能短暂停止）。备份配置和本次备份结果中的 `DATA_DIR` 必须与当前 Vaultwarden 实例的数据目录相同；本地校验、服务恢复、远端核验全部通过才继续。vbm 正在执行定时备份或校验失败时会停止，不会修改。
+2. vbm 已安装时，修改期间持有它的锁，避免定时备份在重启容器时介入。
 3. 保存原 `config.json` → 原子写入（权限 `600`）→ 重启容器 → 等待健康检查（最长 120 秒）。
 4. 健康检查失败自动恢复原 `config.json` 并再次重启。
 
-未安装 vbm 时会额外要求确认，并仍保存修改前的 `config.json` 供回滚。收紧数据目录权限同样先走备份流程，但记录的是修改前的权限；健康检查失败时恢复原权限。
+如果 `vbm` 命令、备份配置和脚本都不存在，操作只需确认一次，随后跳过 Vaultwarden 完整备份。检测到 vbm 但缺少配置或脚本时，停止修改并提示修复。收紧数据目录权限也遵循这条规则。即使跳过完整备份，vhm 仍会保存原 `config.json` 或文件权限供回滚，并在重启后检查 Vaultwarden 是否恢复运行。
 
 ### 系统加固
 
@@ -229,6 +229,8 @@ sudo bash ./run.sh
 **防火墙里关了端口，外网还能访问 Vaultwarden？** Docker 发布的端口会绕过 ufw / firewalld。在 1Panel →「已安装应用」→ Vaultwarden →「参数」中取消「端口外部访问」，让容器只监听 `127.0.0.1`。
 
 **提示「发现多个候选实例」？** 在 `/etc/vaultwarden-hardening.conf` 中填写 `VW_DATA_DIR`（容器 `/data` 对应的主机路径），再运行 `[01]`。
+
+**vhm 和 vbm 的数据目录配置项一样吗？** 不一样。vhm 的 `/etc/vaultwarden-hardening.conf` 使用 `VW_DATA_DIR`；vbm 的 `/etc/vaultwarden-backup.conf` 使用 `DATA_DIR`。两者应指向同一个 Vaultwarden 数据目录。
 
 ## 安全声明
 

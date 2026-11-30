@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Vaultwarden 管理：状态、注册、后台 ADMIN、用户列表、安全选项
 # 所有修改写入数据目录的 config.json（优先于 1Panel 应用参数，且 1Panel 升级/重建不会覆盖）
-# 修改流程：vbm 完整备份 → 记录原 config.json → 写入 → 重启容器 → 健康检查；失败自动恢复
+# 修改流程：若已安装 vbm 则完整备份 → 记录原 config.json → 写入 → 重启容器 → 健康检查；失败自动恢复
 set -Euo pipefail
 VH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # shellcheck source=scripts/vh-common.sh
@@ -9,6 +9,19 @@ source "$VH_DIR/vh-common.sh"
 
 need_instance() {
   load_instance || { log_err "未能确定 Vaultwarden 实例，请先运行 [01]"; exit 1; }
+}
+
+confirm_vw_change() {
+  local backup
+  if vbm_installed; then
+    backup="修改前会调用 vbm 完整备份"
+  elif vbm_uninstalled; then
+    backup="未安装 vbm，将跳过 Vaultwarden 完整备份"
+  else
+    vbm_incomplete_error
+    return 1
+  fi
+  confirm_yes "$1？$backup。修改后会重启 Vaultwarden 并检查服务。"
 }
 
 onoff() { [[ $1 == true ]] && echo 开启 || echo 关闭; }
@@ -79,7 +92,7 @@ set_signups_option() {
   local key=$1 want=$2 desc=$3
   [[ $key == signups_allowed && $want == true ]] &&
     log_warn "开启后任何能访问域名的人都可以注册账号。建议注册完自己的账号后立即关闭"
-  confirm_yes "$desc？修改前会调用 vbm 备份，之后重启 Vaultwarden" || return 0
+  confirm_vw_change "$desc" || return 0
   vw_apply "$desc" "$(printf '%s\t%s' "$key" "$want")"
 }
 
@@ -138,7 +151,7 @@ set_admin_token() {
   fi
   unset pw pw2
   log_info "config.json 中只保存 argon2 哈希，不保存密码本身"
-  confirm_yes "开启后台并设置该密码？修改前会调用 vbm 备份，之后重启 Vaultwarden" || return 0
+  confirm_vw_change "开启后台并设置该密码" || return 0
   vw_apply "设置后台 ADMIN 令牌（argon2）" "$(printf 'admin_token\t"%s"\ndisable_admin_token\tfalse' "$hash")"
 }
 
@@ -149,7 +162,7 @@ disable_admin() {
     return 0
   fi
   log_info "关闭后 /admin 页面不可访问；以后需要时可在这里重新开启"
-  confirm_yes "关闭后台 /admin？修改前会调用 vbm 备份，之后重启 Vaultwarden" || return 0
+  confirm_vw_change "关闭后台 /admin" || return 0
   # 空字符串会覆盖 1Panel 应用参数中的 ADMIN_TOKEN，使后台保持关闭
   vw_apply "关闭后台 ADMIN" "$(printf 'admin_token\t""\ndisable_admin_token\tfalse')"
 }
@@ -229,7 +242,7 @@ prompt_domain_set() {
     [[ -n $value ]] || return 0
     if vw_domain_validate "$value"; then break; fi
   done
-  confirm_yes "将 Vaultwarden DOMAIN 设置为 $value？修改前会调用 vbm 备份，之后重启 Vaultwarden" || return 0
+  confirm_vw_change "将 Vaultwarden DOMAIN 设置为 $value" || return 0
   vw_domain_set "$value"
 }
 
@@ -269,7 +282,7 @@ domain_menu() {
           continue
         fi
         echo "移除覆盖后将使用 DOMAIN 环境变量：${fallback:-未设置（Vaultwarden 默认值）}"
-        confirm_yes "恢复 1Panel 环境变量 / 默认值？修改前会调用 vbm 备份，之后重启 Vaultwarden" || continue
+        confirm_vw_change "恢复 1Panel 环境变量 / 默认值" || continue
         vw_domain_reset
         return $? ;;
       *) log_err "无效选项，请输入 0、1 或 2；当前仍停留在 DOMAIN 菜单。" ;;
@@ -289,7 +302,7 @@ set_data_permissions() (
     3) log_ok "敏感数据路径已没有组及其他用户权限。"; return 0 ;;
     *) return 1 ;;
   esac
-  confirm_yes "收紧以上数据路径权限？修改前会调用 vbm 完整备份，完成后重启并检查 Vaultwarden" || return 0
+  confirm_vw_change "收紧以上数据路径权限" || return 0
   vbm_backup_before_change || return 1
   vbm_lock_hold || return 1
   change_begin "收紧 Vaultwarden 数据目录敏感路径权限" vw-permissions || { vbm_lock_release; return 1; }
@@ -363,7 +376,7 @@ options_menu() {
       ;;
     *) return 0 ;;
   esac
-  confirm_yes "应用「$desc」？修改前会调用 vbm 备份，之后重启 Vaultwarden" || return 0
+  confirm_vw_change "应用「$desc」" || return 0
   vw_apply "$desc" "$upd"
 }
 
