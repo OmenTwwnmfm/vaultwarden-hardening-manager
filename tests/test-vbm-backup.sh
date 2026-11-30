@@ -33,7 +33,8 @@ else
   flock() { fail 'vhm unexpectedly tried to acquire the vbm lock'; return 1; }
 fi
 selected_data=$VW_DATA_DIR
-expected_signups=true
+# The successful mutations below disable signups; rollback tests expect the original value.
+expected_signups=false
 restart_calls=0
 fail_first_restart=0
 load_instance() { VW_DATA_DIR=$selected_data; VW_CONTAINER=fixture; }
@@ -78,10 +79,12 @@ run_mutation 'vbm 已安装且锁被占用时不自动备份'
 release_vbm_lock
 
 # Missing and partial vbm installations also must not prevent changes.
+mv -- "$VBM_WORKER" "$T/worker.fixture"
 rm -f -- "$VBM_CONF"
 run_mutation '未安装 vbm 时不自动备份'
 printf 'DATA_DIR=%q\n' "$VBM_DATA_DIR" >"$VBM_CONF"
 run_mutation 'vbm 安装不完整时不自动备份'
+mv -- "$T/worker.fixture" "$VBM_WORKER"
 assert_no_worker_call '所有配置修改'
 [[ $(vw_backup_reminder) == *'建议先前往 vbm 手动备份数据'* &&
    $(vw_backup_reminder) == *'vhm 不会自动备份'* ]] || fail '缺少清楚的手动备份提示'
