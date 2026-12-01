@@ -10,7 +10,7 @@
 ![Panel](https://img.shields.io/badge/panel-1Panel-1677ff)
 ![SSH](https://img.shields.io/badge/ssh-password%20%7C%20key%20%7C%20TOTP-16a34a)
 ![Protection](https://img.shields.io/badge/protection-Fail2Ban-dc2626)
-![Version](https://img.shields.io/badge/version-0.6.0-blue)
+![Version](https://img.shields.io/badge/version-0.6.1-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/actions/workflows/ci.yml/badge.svg)
 
@@ -26,7 +26,7 @@
 
 1Panel 继续负责部署、HTTPS 证书和反向代理；`vhm` 负责安全加固和 Vaultwarden 应用设置；兄弟项目 [vaultwarden-backup-manager](https://github.com/OmenTwwnmfm/vaultwarden-backup-manager)（`vbm`）负责备份与恢复。修改 Vaultwarden 前，`vhm` 只会提醒你前往 `vbm` 手动备份，不会自动调用备份任务。
 
-**当前版本：[`v0.6.0`](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/releases/tag/v0.6.0)。** 启动和 `[27]` 检查源码更新时，先显示当前版本、目标版本和更新内容，输入 `yes` 才更新。历次变更见[更新日志](CHANGELOG.md)。
+**当前版本：[`v0.6.1`](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/releases/tag/v0.6.1)。** 启动和 `[27]` 检查源码更新时，先显示当前版本、目标版本和更新内容，输入 `yes` 才更新。历次变更见[更新日志](CHANGELOG.md)。
 
 ## 快速开始
 
@@ -48,9 +48,9 @@ sudo bash ./run.sh
 
 ## 主菜单预览
 
-![vhm v0.6.0 完整主菜单：当前 SSH 登录用户、状态摘要和八类管理功能](docs/menu-preview.png)
+![vhm v0.6.1 完整主菜单：当前 SSH 登录用户、状态摘要和八类管理功能](docs/menu-preview.png)
 
-上图为 v0.6.0 的完整主菜单。顶部显示当前 SSH 登录用户和服务状态，普通用户登录时会显示具体用户名；截图中的端口与服务状态仅代表截图时的环境。菜单分为以下八类：
+上图为 v0.6.1 的完整主菜单。顶部显示当前 SSH 登录用户和服务状态，普通用户登录时会显示具体用户名；截图中的端口与服务状态仅代表截图时的环境。菜单分为以下八类：
 
 | 分类 | 菜单 |
 |---|---|

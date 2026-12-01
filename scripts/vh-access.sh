@@ -139,7 +139,7 @@ access_create_user() { # 仅 [06] 在确认用户名不存在后调用
     return 1
   fi
   access_safe_path "$home" && access_login_shell_ok /bin/bash || { log_err '用户主目录路径或 /bin/bash 不符合创建要求'; return 1; }
-  VH_ASSUME_YES=0 confirm_yes "创建本地普通用户 $user 并设置密码？不会授予 sudo；单独配置前，该账号沿用现有默认 SSH 规则。" || return 1
+  VH_ASSUME_YES=0 confirm_yes "创建本地普通用户 $user 并设置密码？不会授予 sudo；单独配置前，该账号沿用现有默认 SSH 规则。" || return "$(_ssh_input_status "$?" 1)"
   access_password_terminal || { log_err '创建用户需要交互终端，以便通过系统 passwd 安全设置密码'; return 1; }
   if ! useradd --create-home --home-dir "$home" --user-group --shell /bin/bash -- "$user"; then
     log_err "系统未确认创建 $user 成功；请运行 getent passwd $user 检查。向导未设置密码或更改 SSH 配置。"
@@ -170,35 +170,36 @@ access_choose_user() {
   local action=${1:-select} choice user rc
   while :; do
     echo '  [1] root    [2] 普通用户    [0] 返回' >&2
-    read -r -p '选择要配置的用户类型: ' choice || return 1
+    read_user_input '选择要配置的用户类型: ' choice || return "$(_ssh_input_status "$?" 1)"
     case $choice in
       1) printf 'root\n'; return 0 ;;
       2)
         access_list_users >&2
         while :; do
           if [[ $action == create ]]; then
-            read -r -p '普通用户名（不存在时可选择创建，回车返回）: ' user || return 1
+            read_user_input '普通用户名（不存在时可选择创建）: ' user || return "$(_ssh_input_status "$?" 1)"
           else
-            read -r -p '已有普通用户名（回车返回）: ' user || return 1
+            read_user_input '已有普通用户名: ' user || return "$(_ssh_input_status "$?" 1)"
           fi
-          [[ -n $user ]] || return 1
+          if [[ -z $user && ${VH_MENU_MODE:-0} != 1 ]]; then return 1; fi
           rc=0
           access_set_user "$user" >&2 || rc=$?
           case $rc in
             0) printf '%s\n' "$user"; return 0 ;;
             2)
               if [[ $action == create ]]; then
-                access_create_user "$user" >&2 || return 1
+                access_create_user "$user" >&2 || return "$(_ssh_input_status "$?" 1)"
                 printf '%s\n' "$user"
                 return 0
               fi
-              log_warn '此处只选择已有用户；可到 [06] 创建普通用户。请重新输入用户名，或回车返回。' >&2
+              log_warn '此处只选择已有用户；可到 [06] 创建普通用户。请重新输入用户名。' >&2
               ;;
-            *) log_warn '该账号无法作为此处的普通用户使用，请重新输入，或回车返回。' >&2 ;;
+            *) log_warn '该账号无法作为此处的普通用户使用，请重新输入。' >&2 ;;
           esac
         done
         ;;
-      0 | '') return 1 ;;
+      0) return 1 ;;
+      '') [[ ${VH_MENU_MODE:-0} == 1 ]] || return 1; log_warn '请选择 1、2 或 0' >&2 ;;
       *) log_warn '请选择 1、2 或 0' >&2 ;;
     esac
   done
@@ -207,8 +208,9 @@ access_choose_user() {
 access_read_public_key() {
   local line
   while :; do
-    echo "粘贴 $1 的一行 SSH 公钥（不读取私钥，回车取消）："
-    read -r line && [[ -n $line ]] || return 1
+    echo "粘贴 $1 的一行 SSH 公钥（不读取私钥）："
+    read_user_input '' line || return "$(_ssh_input_status "$?" 1)"
+    if [[ -z $line && ${VH_MENU_MODE:-0} != 1 ]]; then return 1; fi
     [[ $line =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[^[:space:]]+|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com)[[:space:]] ]] || {
       log_err '公钥格式不支持，请重新粘贴一行有效公钥。'; continue;
     }
@@ -227,7 +229,7 @@ access_profile_configure() (
   fi
   eff=$(sshd_eff_for "$user") || { log_err '无法按所选用户读取 sshd 生效配置'; return 1; }
   grep -Fxq 'usepam yes' <<<"$eff" || { log_err '分用户配置要求现有 UsePAM yes；请先人工检查并启用系统 PAM，再运行向导'; return 1; }
-  if [[ $mode == *_totp ]]; then ga_install || return 1; fi
+  if [[ $mode == *_totp ]]; then ga_install || return "$?"; fi
   access_profile_preflight "$user" "$mode" || return 1
   if [[ $mode == password* ]]; then
     access_has_password "$user" || { log_err "$user 尚无可用账户密码，请先设置密码"; return 1; }
@@ -236,13 +238,13 @@ access_profile_configure() (
   trap 'rm -rf -- "$temp_dir"' EXIT
   if [[ $mode == key* && ! -s $ACCESS_KEY_FILE ]]; then
     keytmp="$temp_dir/authorized_keys"
-    access_read_public_key "$user" "$keytmp" || return 1
+    access_read_public_key "$user" "$keytmp" || return "$?"
   fi
   if [[ $mode == *_totp ]]; then
     time_synced || { log_err '先确认系统时间已同步，再启用 TOTP'; return 1; }
     if [[ ! -f $ACCESS_GA_FILE ]]; then
       local GA_FILE="$temp_dir/totp" GA_ACCOUNT="$user"
-      newga=$(ga_bind_new) || return 1
+      newga=$(ga_bind_new) || return "$?"
     fi
   fi
   for path in "$ACCESS_KEY_FILE" "$ACCESS_GA_FILE"; do access_safe_path "$path" || return 1; done
@@ -256,7 +258,7 @@ access_profile_configure() (
     [[ $mode != key ]] || permit=prohibit-password
     echo '此选项会允许 root 按所选方式通过 SSH 登录。'
   fi
-  confirm_yes '已打开 VNC 应急控制台，继续？' || return 0
+  confirm_yes '已打开 VNC 应急控制台，继续？' || return "$(_ssh_input_status "$?" 0)"
   change_begin "$user 的 SSH 登录方式：$(auth_mode_label "$mode")" sshd
   if ! { access_profile_track "$user" &&
     { [[ -z $keytmp ]] || change_track "$ACCESS_KEY_FILE"; } &&
@@ -277,16 +279,25 @@ access_profile_configure() (
   if [[ $user == root ]]; then
     access_expect_for root 203.0.113.1 permitrootlogin "$permit" || { guard_abort; return 1; }
   fi
-  access_profile_expect "$user" "$mode" "$ACCESS_KEY_FILE" &&
+  if access_profile_expect "$user" "$mode" "$ACCESS_KEY_FILE" &&
     test_ssh_change "ssh -o ControlMaster=no -o ControlPath=none -p $(cur_ports | head -n1) $user@$(server_ip)" &&
-    guard_confirm || { guard_abort; return 1; }
+    guard_confirm; then :; else
+    local rc=$?
+    guard_abort
+    return "$rc"
+  fi
   log_ok "$user 的 SSH 登录方式已更新：$(auth_mode_label "$mode")"
 )
 
 access_auth_menu() {
-  local user choice
+  local user
   title 'SSH 登录方式：按用户配置'
-  user=$(access_choose_user create) || return 0
+  user=$(access_choose_user create) || return "$(_ssh_input_status "$?" 0)"
+  menu_loop access_user_auth_menu "$user"
+}
+
+access_user_auth_menu() {
+  local user=$1 choice
   title "$user 的 SSH 登录方式"
   echo "已单独配置：$(access_profile_get "$user" 2>/dev/null || echo '沿用原 SSH 配置')"
   echo '  [1] 密码登录（不建议）'
@@ -301,9 +312,9 @@ access_auth_menu() {
   fi
   echo '  [0] 返回'
   if [[ $user == root ]]; then
-    choice=$(read_choice '请选择：' '0 1 2 3 4 5') || return 0
+    choice=$(read_choice '请选择：' '0 1 2 3 4 5') || return "$(_ssh_input_status "$?" 0)"
   else
-    choice=$(read_choice '请选择：' '0 1 2 3 4 5 6 7 8') || return 0
+    choice=$(read_choice '请选择：' '0 1 2 3 4 5 6 7 8') || return "$(_ssh_input_status "$?" 0)"
   fi
   case $choice in
     1) access_profile_configure "$user" password ;;
@@ -317,35 +328,55 @@ access_auth_menu() {
   esac
 }
 
-access_profile_tfa_menu() (
-  local user mode choice codes temp_dir newga
-  user=$(access_choose_user) || return 0
-  if access_active && [[ $user == "$(access_user)" ]]; then access_tfa_manage; return; fi
+access_profile_tfa_menu() {
+  local user mode
+  user=$(access_choose_user) || return "$(_ssh_input_status "$?" 0)"
+  if access_active && [[ $user == "$(access_user)" ]]; then access_tfa_manage; return "$?"; fi
   access_context "$user" || return 1
   if ! mode=$(access_profile_get "$user"); then
-    if [[ $user == root ]]; then tfa_legacy_manage; else log_warn '此用户尚未独立配置，请先通过 [06] 选择登录方式'; fi
+    if [[ $user == root ]]; then tfa_legacy_manage; return "$?"; fi
+    log_warn '此用户尚未独立配置，请先通过 [06] 选择登录方式'
     return 0
   fi
   [[ $mode == *_totp ]] || { log_info '此用户的 SSH 登录方式没有启用 TOTP'; return 0; }
+  menu_loop access_profile_tfa_user_menu "$user"
+}
+
+access_profile_tfa_user_menu() (
+  local user=$1 mode choice codes temp_dir newga
+  access_context "$user" || return 1
+  mode=$(access_profile_get "$user") || return 1
+  if [[ $mode != *_totp ]]; then
+    log_info '此用户的 SSH 登录方式没有启用 TOTP'
+    if [[ ${VH_MENU_MODE:-0} == 1 ]]; then
+      read_choice '输入 0 返回管理台：' '0' >/dev/null
+      return "$?"
+    fi
+    return 0
+  fi
   local GA_FILE="$ACCESS_GA_FILE" GA_ACCOUNT="$user"
   title "$user 的 SSH 动态口令"
   echo '  [1] 显示绑定二维码    [2] 重新绑定    [3] 查看应急码    [4] 关闭 2FA（改为密钥登录）    [0] 返回'
-  choice=$(read_choice '请选择：' '0 1 2 3 4') || return 0
+  choice=$(read_choice '请选择：' '0 1 2 3 4') || return "$(_ssh_input_status "$?" 0)"
   case $choice in
     1) confirm_yes '二维码等同动态口令密钥，确认显示？' && ga_show_qr "$GA_FILE" ;;
     2)
       temp_dir=$(mktemp -d) || return 1
       trap 'rm -rf -- "$temp_dir"' EXIT
       local GA_FILE="$temp_dir/totp"
-      newga=$(ga_bind_new) || return 1
-      confirm_yes "替换 $user 的动态口令绑定？" || return 0
+      newga=$(ga_bind_new) || return "$?"
+      confirm_yes "替换 $user 的动态口令绑定？" || return "$(_ssh_input_status "$?" 0)"
       change_begin "重新绑定 $user 的 SSH 动态口令"
       change_track "$ACCESS_GA_FILE" && guard_start || return 1
-      install -o root -g root -m 600 "$newga" "$ACCESS_GA_FILE" &&
-        guard_wait_confirm "ssh -p $(cur_ports | head -n1) $user@$(server_ip)" && guard_confirm || { guard_abort; return 1; }
+      if install -o root -g root -m 600 "$newga" "$ACCESS_GA_FILE" &&
+        guard_wait_confirm "ssh -p $(cur_ports | head -n1) $user@$(server_ip)" && guard_confirm; then :; else
+        local rc=$?
+        guard_abort
+        return "$rc"
+      fi
       ;;
     3)
-      confirm_yes '显示一次性应急码？' || return 0
+      confirm_yes '显示一次性应急码？' || return "$(_ssh_input_status "$?" 0)"
       codes=$(grep -E '^[0-9]{8}$' "$ACCESS_GA_FILE" || true)
       if [[ -n $codes ]]; then printf '%s\n' "$codes"; else log_warn '应急码已用完，请重新绑定'; fi
       ;;
@@ -389,7 +420,7 @@ access_verify() {
 }
 
 access_wait_verify() {
-  local phase=$1 kind=${2:-strong} ans user=$ACCESS_USER port remaining
+  local phase=$1 kind=${2:-strong} ans user=$ACCESS_USER port remaining rc
   [[ -n ${ACCESS_DEADLINE:-} ]] || ACCESS_DEADLINE=$((SECONDS + GUARD_SECONDS))
   remaining=$((ACCESS_DEADLINE - SECONDS))
   ((remaining > 0)) || { log_err '迁移保护时间已到，正在回滚'; return 1; }
@@ -411,11 +442,37 @@ access_wait_verify() {
     echo "不要进入 sudo -i / su；确认每项都被要求后回到这里。"
   fi
   echo "本次迁移的保护时间共 $GUARD_SECONDS 秒，当前剩余 $remaining 秒。"
-  read -r -t "$remaining" -p "新窗口验证完成后输入 yes（其他输入回滚）: " ans || ans=""
-  if [[ ${ans,,} != yes || ! -s $CHG_DIR/access-verified-$phase || $(cat "$CHG_DIR/status") != pending ]] || ((SECONDS >= ACCESS_DEADLINE)); then
-    log_err "新会话验证未完成，正在回滚"
-    return 1
-  fi
+  while :; do
+    remaining=$((ACCESS_DEADLINE - SECONDS))
+    if ((remaining <= 0)) || [[ $(cat "$CHG_DIR/status") != pending ]]; then
+      log_err '迁移保护已到期或结束，正在回滚'
+      return 1
+    fi
+    if [[ ${VH_MENU_MODE:-0} == 1 ]]; then
+      if read -r -t "$remaining" -p '新窗口验证完成后输入 yes；输入 0 回滚并返回管理台: ' ans; then
+        [[ $ans != 0 ]] || return 90
+      else
+        rc=$?
+        log_err '输入结束或迁移保护时间已到，正在回滚'
+        ((rc == 1)) && return 91
+        return 1
+      fi
+    else
+      read -r -t "$remaining" -p '新窗口验证完成后输入 yes（其他输入回滚）: ' ans || ans=''
+    fi
+    if [[ ${ans,,} == yes && -s $CHG_DIR/access-verified-$phase && $(cat "$CHG_DIR/status") == pending ]] && ((SECONDS < ACCESS_DEADLINE)); then
+      return 0
+    fi
+    if [[ ${VH_MENU_MODE:-0} != 1 ]]; then
+      log_err '新会话验证未完成，正在回滚'
+      return 1
+    fi
+    if [[ ${ans,,} == yes ]]; then
+      log_warn '尚未确认新 SSH 会话和 sudo 验证，请先完成另一个窗口的验证命令，再输入 yes；保护倒计时继续。'
+    else
+      log_warn '请输入 yes 确认，或输入 0 回滚并返回管理台；保护倒计时继续。'
+    fi
+  done
 }
 
 access_sudo_can_manage() {
@@ -445,7 +502,7 @@ access_disable_root_menu() (
     return 0
   fi
   access_sudo_can_manage "$user" || return 1
-  VH_ASSUME_YES=0 confirm_yes "已打开 VPS 控制台并保留当前窗口，验证 $user 后关闭 root SSH？root 账号及现有 sudo 规则保留。" || return 0
+  VH_ASSUME_YES=0 confirm_yes "已打开 VPS 控制台并保留当前窗口，验证 $user 后关闭 root SSH？root 账号及现有 sudo 规则保留。" || return "$(_ssh_input_status "$?" 0)"
   change_begin "验证普通管理员 $user 后关闭 root SSH" sshd
   if ! access_root_track || ! access_record_admin_dependency "$user" || ! printf 'root-ssh\n' >"$CHG_DIR/access-kind"; then
     change_status rolled_back
@@ -454,9 +511,10 @@ access_disable_root_menu() (
   fi
   ACCESS_DEADLINE=$((SECONDS + GUARD_SECONDS))
   guard_start || return 1
-  if ! access_wait_verify login root-ssh || ! access_root_cutover || ! access_wait_verify final root-ssh; then
+  if access_wait_verify login root-ssh && access_root_cutover && access_wait_verify final root-ssh; then :; else
+    local rc=$?
     guard_abort
-    return 1
+    return "$rc"
   fi
   guard_confirm || return 1
   log_ok "root SSH 已关闭；$user 的新 SSH 连接和 sudo 已验证。可在 [25] 回滚。"
@@ -470,14 +528,21 @@ access_setup() (
   fi
   title "普通用户 SSH：密钥 + 密码 + TOTP；sudo：密码 + TOTP"
   echo '此方案要求已有完整 sudo 管理权限的本地普通用户。'
-  if [[ -z $user ]]; then read -r -p "普通管理员用户名（回车取消）: " user || return 0; fi
-  [[ -n $user ]] || return 0
-  access_set_user "$user" || return 1
+  if [[ -z $user ]]; then
+    while :; do
+      read_user_input '普通管理员用户名: ' user || return "$(_ssh_input_status "$?" 0)"
+      if [[ -z $user && ${VH_MENU_MODE:-0} != 1 ]]; then return 0; fi
+      if access_set_user "$user"; then break; fi
+      [[ ${VH_MENU_MODE:-0} == 1 ]] || return 1
+    done
+  else
+    access_set_user "$user" || return 1
+  fi
   if ! access_sudo_can_manage "$user" >/dev/null 2>&1; then
     log_err "$user 没有可确认的 sudo 管理权限。只配置 SSH 请使用 [06] 的 [1]–[4]；启用管理员方案前可在 [7] 授权。"
     return 1
   fi
-  ga_install && access_sudo_preflight "$user" && access_ssh_preflight "$user" || return 1
+  ga_install && access_sudo_preflight "$user" && access_ssh_preflight "$user" || return "$?"
   local path
   for path in "$SSHD_CONFIG" "$PAM_SSHD" "$PAM_ACCESS_SSH" "$PAM_ACCESS_LEGACY" \
     "$ACCESS_KEY_FILE" "$ACCESS_GA_FILE" "$ACCESS_STATE"; do access_safe_path "$path" || return 1; done
@@ -485,15 +550,15 @@ access_setup() (
   temp_dir=$(mktemp -d) || return 1
   trap 'rm -rf -- "$temp_dir"' EXIT
   keytmp="$temp_dir/authorized_keys"
-  access_read_public_key "$user" "$keytmp" || return 1
+  access_read_public_key "$user" "$keytmp" || return "$?"
   local GA_FILE="$temp_dir/totp" GA_ACCOUNT="$user"
-  newga=$(ga_bind_new) || return 1
+  newga=$(ga_bind_new) || return "$?"
   echo
   echo "将先启用 $user 的公钥、账户密码与 TOTP，以及每次 sudo 的密码与 TOTP（无认证缓存）。"
   echo "新 SSH 会话验证成功后才禁止 root SSH；最终配置还要再建立新连接确认。"
   echo "每次新的 sudo 调用会认证；已打开的 root shell、root 权限程序或 vhm 菜单内的操作不逐条重新认证。"
   echo "其他用户的原 SSH 认证路径保留，sudo 规则中存在免认证或自定义策略时本向导拒绝迁移。"
-  confirm_yes "已打开 VNC 应急控制台，开始迁移？" || return 0
+  confirm_yes "已打开 VNC 应急控制台，开始迁移？" || return "$(_ssh_input_status "$?" 0)"
   original_root=$(sshd_eff_for root) || return 1
   change_begin "普通管理员 $user：SSH 三项验证、sudo 双项验证、关闭 root SSH" sshd
   if ! access_track || ! access_record_admin_dependency "$user"; then change_status rolled_back; log_err "无法完整备份配置，未开始迁移"; return 1; fi
@@ -514,21 +579,35 @@ access_setup() (
     after=$(awk -v k="$key" '$1 == k { print $2 }' <<<"$root_now")
     [[ $before == "$after" ]] || { log_err "第一阶段改变了 root 的登录方式，正在回滚"; guard_abort; return 1; }
   done
-  ssh_reload && access_wait_verify login || { guard_abort; return 1; }
+  if ssh_reload && access_wait_verify login; then :; else
+    local rc=$?
+    guard_abort
+    return "$rc"
+  fi
   log_info "普通用户登录与 sudo 已确认，现在关闭 root SSH"
-  access_disable_root "$user" && ssh_reload && access_wait_verify final || { guard_abort; return 1; }
+  if access_disable_root "$user" && ssh_reload && access_wait_verify final; then :; else
+    local rc=$?
+    guard_abort
+    return "$rc"
+  fi
   guard_confirm || return 1
   log_ok "普通用户模式已启用；root SSH 已禁止，sudo 每次要求账户密码和 TOTP。可在 [25] 回滚本次迁移。"
 )
 
-access_tfa_manage() (
-  local user choice codes newga
+access_tfa_manage() {
+  local user
   user=$(access_user) && access_set_user "$user" || return 1
+  menu_loop access_tfa_manage_step "$user"
+}
+
+access_tfa_manage_step() (
+  local user=$1 choice codes newga
+  access_set_user "$user" || return 1
   local GA_FILE="$ACCESS_GA_FILE" GA_ACCOUNT="$user"
   title "$user 的动态口令（SSH / sudo 共用）"
   echo "  [1] 显示绑定二维码   [2] 重新绑定   [3] 查看剩余应急码   [0] 返回"
   echo "关闭此模式请在 [25] 回滚迁移记录；不会单独移除必需的认证项。"
-  choice=$(read_choice "请选择：" '0 1 2 3') || return 0
+  choice=$(read_choice "请选择：" '0 1 2 3') || return "$(_ssh_input_status "$?" 0)"
   case $choice in
     1)
       confirm_yes "二维码等同动态口令密钥，确认显示？" && ga_show_qr "$GA_FILE"
@@ -541,17 +620,21 @@ access_tfa_manage() (
       temp_dir=$(mktemp -d) || return 1
       trap 'rm -rf -- "$temp_dir"' EXIT
       local GA_FILE="$temp_dir/totp"
-      newga=$(ga_bind_new) || return 1
-      confirm_yes "同时更换 $user 的 SSH 与 sudo 动态口令？" || return 0
+      newga=$(ga_bind_new) || return "$?"
+      confirm_yes "同时更换 $user 的 SSH 与 sudo 动态口令？" || return "$(_ssh_input_status "$?" 0)"
       change_begin "重新绑定 $user 的 SSH / sudo 动态口令"
       change_track "$ACCESS_GA_FILE" || { change_status rolled_back; return 1; }
       guard_start || return 1
       ACCESS_DEADLINE=$((SECONDS + GUARD_SECONDS))
-      install -o root -g root -m 600 "$newga" "$ACCESS_GA_FILE" && access_wait_verify final || { guard_abort; return 1; }
+      if install -o root -g root -m 600 "$newga" "$ACCESS_GA_FILE" && access_wait_verify final; then :; else
+        local rc=$?
+        guard_abort
+        return "$rc"
+      fi
       guard_confirm
       ;;
     3)
-      confirm_yes "显示一次性应急码？" || return 0
+      confirm_yes "显示一次性应急码？" || return "$(_ssh_input_status "$?" 0)"
       codes=$(grep -E '^[0-9]{8}$' "$ACCESS_GA_FILE" || true)
       if [[ -n $codes ]]; then printf '%s\n' "$codes"; else log_warn "应急码已用完，请重新绑定"; fi
       ;;

@@ -352,18 +352,42 @@ guard_confirm() {
 
 # 返回 0 表示用户同意保留，调用者完成修改后再确认状态。
 guard_wait_confirm() {
-  local ans="" mins=$((GUARD_SECONDS / 60))
+  local ans="" mins=$((GUARD_SECONDS / 60)) deadline remaining
   echo
   printf '%s已启用 %s 分钟自动回滚保护。%s\n' "$C_Y" "$mins" "$C_0"
   echo "请【保持当前窗口不要关闭】，另开一个终端窗口按新方式登录服务器。"
   [[ -n ${1:-} ]] && echo "测试命令：$1"
-  echo "登录成功后回到这里输入 yes 保留更改；输入其他内容会立即回滚；${mins} 分钟内无操作将自动回滚。"
+  echo "登录成功后回到这里输入 yes 保留更改；输错会继续询问；输入 0 回滚并返回管理台；${mins} 分钟内无操作将自动回滚。"
   echo "保护期内机器重启时，开机后会自动回滚这次修改。"
-  if read -r -t "$GUARD_SECONDS" -p "新窗口登录成功了吗？输入 yes 保留: " ans && [[ ${ans,,} == yes ]]; then
-    return 0
+  if [[ ${VH_MENU_MODE:-0} != 1 ]]; then
+    if read -r -t "$GUARD_SECONDS" -p "新窗口登录成功了吗？输入 yes 保留: " ans && [[ ${ans,,} == yes ]]; then
+      return 0
+    fi
+    echo
+    log_warn "未确认，正在回滚……"
+    guard_abort
+    return 1
   fi
+  deadline=$((SECONDS + GUARD_SECONDS))
+  while ((SECONDS < deadline)); do
+    remaining=$((deadline - SECONDS))
+    ans=''
+    if read -r -t "$remaining" -p "新窗口登录成功了吗？输入 yes 保留: " ans; then
+      [[ ${ans,,} == yes ]] && return 0
+      if [[ ${VH_MENU_MODE:-0} == 1 && $ans == 0 ]]; then
+        echo
+        log_warn "已请求返回，正在回滚……"
+        guard_abort
+        return "$VH_EXIT_MENU"
+      fi
+      log_warn "请输入 yes 保留；输错后可继续输入，保护倒计时继续。"
+      continue
+    fi
+    # read 的超时和 EOF 都必须安全回滚；不重新开始保护时间。
+    break
+  done
   echo
-  log_warn "未确认，正在回滚……"
+  log_warn "未确认或保护期已结束，正在回滚……"
   guard_abort
   return 1
 }

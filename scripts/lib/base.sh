@@ -94,19 +94,71 @@ apt_install() {
 }
 
 # ---------- 交互 ----------
-pause() { [[ -t 0 ]] || return 0; read -r -p $'\n按 Enter 返回菜单... ' _ || true; }
+# 仅管理台启用；这些状态逐层传回 manager，避免深层取消被当作普通失败吞掉。
+VH_EXIT_MENU=90
+VH_EXIT_INPUT_EOF=91
+
+input_exit_status() { # input_exit_status 实际状态 [非导航状态的兼容返回码]
+  if [[ ${VH_MENU_MODE:-0} == 1 && ( $1 == "$VH_EXIT_MENU" || $1 == "$VH_EXIT_INPUT_EOF" ) ]]; then
+    printf '%s\n' "$1"
+  else
+    printf '%s\n' "${2:-1}"
+  fi
+}
+
+read_user_input() { # read_user_input 提示 输出变量 [silent]
+  local _vh_input='' _vh_prompt=$1 _vh_output=$2 _vh_silent=${3:-}
+  local -a _vh_read_opts=(-r)
+  [[ $_vh_silent != silent ]] || _vh_read_opts+=(-s)
+  if ! read "${_vh_read_opts[@]}" -p "$_vh_prompt" _vh_input; then
+    [[ $_vh_silent != silent || ! -t 0 ]] || echo >&2
+    [[ ${VH_MENU_MODE:-0} != 1 ]] || return "$VH_EXIT_INPUT_EOF"
+    return 1
+  fi
+  [[ $_vh_silent != silent || ! -t 0 ]] || echo >&2
+  if [[ ${VH_MENU_MODE:-0} == 1 && $_vh_input == 0 ]]; then
+    return "$VH_EXIT_MENU"
+  fi
+  printf -v "$_vh_output" '%s' "$_vh_input"
+}
+
+pause() {
+  local answer
+  if [[ ${VH_MENU_MODE:-0} == 1 ]]; then
+    while :; do
+      read_user_input $'\n输入 0 返回管理台：' answer || return $?
+      log_err '输入无效，请输入 0 返回管理台'
+    done
+  fi
+  [[ -t 0 ]] || return 0
+  read -r -p $'\n按 Enter 返回菜单... ' answer || true
+}
+
+menu_loop() { # 只包装读取菜单选项的函数；一次性修改操作不得在这里自动重跑
+  local rc
+  while :; do
+    rc=0
+    "$@" || rc=$?
+    [[ ${VH_MENU_MODE:-0} == 1 ]] || return "$rc"
+    case $rc in
+      "$VH_EXIT_MENU" | "$VH_EXIT_INPUT_EOF") return "$rc" ;;
+    esac
+  done
+}
 
 read_default() { # read_default 提示 默认值
-  local value
-  read -r -p "$1 [$2]: " value || true
+  local value=''
+  read_user_input "$1 [$2]: " value || {
+    [[ ${VH_MENU_MODE:-0} != 1 ]] || return $?
+  }
   printf '%s' "${value:-$2}"
 }
 
 read_choice() { # read_choice 提示 "允许的选项"；输入无效时留在当前步骤
   local prompt=$1 choices=$2 value
   while :; do
-    read -r -p "$prompt" value || return 1
-    if [[ $value != *[[:space:]]* && " $choices " == *" $value "* ]]; then
+    read_user_input "$prompt" value || return $?
+    if [[ -n $value && $value != *[[:space:]]* && " $choices " == *" $value "* ]]; then
       printf '%s\n' "$value"
       return 0
     fi
@@ -117,9 +169,13 @@ read_choice() { # read_choice 提示 "允许的选项"；输入无效时留在�
 read_default_choice() { # read_default_choice 提示 默认值 "允许的选项"；空输入使用默认值
   local prompt=$1 default=$2 choices=$3 value
   while :; do
-    read -r -p "$prompt" value || return 1
+    read_user_input "$prompt" value || return $?
+    if [[ ${VH_MENU_MODE:-0} == 1 && -z $value && $default == 0 ]]; then
+      log_err '请输入选项；输入 0 返回管理台'
+      continue
+    fi
     value=${value:-$default}
-    if [[ $value != *[[:space:]]* && " $choices " == *" $value "* ]]; then
+    if [[ -n $value && $value != *[[:space:]]* && " $choices " == *" $value "* ]]; then
       printf '%s\n' "$value"
       return 0
     fi
@@ -131,7 +187,7 @@ read_validated() { # read_validated 提示 变量名 校验函数 无效提示 [
   local prompt=$1 output=$2 validator=$3 error=$4 candidate
   shift 4
   while :; do
-    read -r -p "$prompt" candidate || return 1
+    read_user_input "$prompt" candidate || return $?
     if "$validator" "$candidate" "$@"; then
       printf -v "$output" '%s' "$candidate"
       return 0
@@ -144,7 +200,7 @@ read_default_validated() { # read_default_validated 提示 默认值 校验函�
   local prompt=$1 default=$2 validator=$3 error=$4 value
   shift 4
   while :; do
-    read -r -p "$prompt [$default]: " value || return 1
+    read_user_input "$prompt [$default]: " value || return $?
     value=${value:-$default}
     if "$validator" "$value" "$@"; then
       printf '%s\n' "$value"
@@ -162,6 +218,13 @@ confirm_yes() {
   local prompt="${1:-确认继续？}" ans=""
   [[ "${VH_ASSUME_YES:-0}" == 1 ]] && return 0
   printf '\n%s\n' "$prompt"
+  if [[ ${VH_MENU_MODE:-0} == 1 ]]; then
+    while :; do
+      read_user_input '输入 yes 继续，输入 0 返回管理台：' ans || return $?
+      [[ ${ans,,} != yes ]] || return 0
+      log_err '请输入 yes 确认，或输入 0 返回管理台'
+    done
+  fi
   if [[ -t 0 ]]; then
     read -r -p "输入 yes 继续（其他输入均取消）: " ans || return 1
   else
@@ -171,6 +234,16 @@ confirm_yes() {
     log_info "已取消"
     return 1
   fi
+}
+
+confirm_exact() { # 应急重置等要求完整关键字的确认，不能被 VH_ASSUME_YES 绕过
+  local prompt=$1 expected=$2 answer
+  while :; do
+    read_user_input "$prompt（输入 0 返回管理台）：" answer || return $?
+    [[ $answer != "$expected" ]] || return 0
+    [[ ${VH_MENU_MODE:-0} == 1 ]] || { log_info '已取消'; return 1; }
+    log_err "请输入「$expected」确认，或输入 0 返回管理台"
+  done
 }
 
 # ---------- 锁 ----------

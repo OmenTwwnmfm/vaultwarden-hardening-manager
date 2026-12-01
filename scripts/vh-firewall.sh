@@ -391,35 +391,35 @@ show_rules() {
 
 add_rule() {
   local be=$1 action proto port source family=ipv4 ans position remark id comment scope
-  action=$(read_default_choice "动作 [allow 允许 / deny 拒绝，默认 allow] " allow 'allow deny') || return 0
-  proto=$(read_default_choice "协议 [tcp/udp，默认 tcp] " tcp 'tcp udp') || return 0
-  read_validated "端口（1-65535）: " port valid_port '端口无效，请输入 1-65535 之间的数字' || return 0
+  action=$(read_default_choice "动作 [allow 允许 / deny 拒绝，默认 allow] " allow 'allow deny') || return "$(input_exit_status "$?" 0)"
+  proto=$(read_default_choice "协议 [tcp/udp，默认 tcp] " tcp 'tcp udp') || return "$(input_exit_status "$?" 0)"
+  read_validated "端口（1-65535）: " port valid_port '端口无效，请输入 1-65535 之间的数字' || return "$(input_exit_status "$?" 0)"
   port=$((10#$port))
-  read_validated "来源 IP 或网段（如 203.0.113.7、203.0.113.0/24；回车表示所有 IP）: " source valid_rule_source '来源不是有效的 IPv4 / IPv6 地址或网段，请重新输入' || return 0
+  read_validated "来源 IP 或网段（如 203.0.113.7、203.0.113.0/24；回车表示所有 IP）: " source valid_rule_source '来源不是有效的 IPv4 / IPv6 地址或网段，请重新输入' || return "$(input_exit_status "$?" 0)"
   source=${source:-any}
   if [[ $source != any ]]; then
     family=$(source_family "$source") || return 0
     source=$(source_normalize "$source") || return 0
     scope=$source
   elif [[ $be == iptables ]] && have_family ipv6; then
-    ans=$(read_default_choice "地址族 [4/6，默认 4] " 4 '4 6') || return 0
+    ans=$(read_default_choice "地址族 [4/6，默认 4] " 4 '4 6') || return "$(input_exit_status "$?" 0)"
     [[ $ans == 6 ]] && family=ipv6
     scope="所有 IP（$family）"
     log_warn "这条规则只作用于 $family；另一地址族的同一端口不受影响，需要时请再添加一条"
   else
     scope="所有 IP"
   fi
-  read_validated "插入位置（1 为最先匹配；回车追加到末尾）: " position valid_rule_position '位置必须是 0-9999 的数字，请重新输入' || return 0
+  read_validated "插入位置（1 为最先匹配；回车追加到末尾）: " position valid_rule_position '位置必须是 0-9999 的数字，请重新输入' || return "$(input_exit_status "$?" 0)"
   position=${position:-0}
   position=$((10#$position))
-  read -r -p "备注（可空）: " remark || return 0
+  read_user_input "备注（可空）: " remark || return "$(input_exit_status "$?" 0)"
   remark=$(printf '%s' "$remark" | tr -d "\"'\\\\\t")
   remark=${remark:0:60}
   id="$(date +%y%m%d%H%M%S)$(printf '%05d' "$RANDOM")"
   comment="vhm:$id${remark:+ $remark}"
   echo
   echo "将在 $(backend_label "$be") 中添加：$action $proto/$port，来源 $scope，位置 ${position/#0/末尾}"
-  confirm_yes "确认添加？" || return 0
+  confirm_yes "确认添加？" || return "$(input_exit_status "$?" 0)"
   change_begin "防火墙：$action $proto/$port 来源 $scope" firewall
   FW_UNDO=$CHG_DIR/firewall-undo
   if [[ $be == iptables ]]; then
@@ -452,9 +452,11 @@ delete_rule() {
     done
   fi
   ((${#pick[@]})) || { log_info "没有 vhm 创建的规则。其他规则请在 1Panel 防火墙页面管理"; return 0; }
+  local prompt="输入要删除的序号（回车返回）: "
+  [[ ${VH_MENU_MODE:-0} != 1 ]] || prompt="输入要删除的序号（输入 0 返回管理台）: "
   while :; do
-    read -r -p "输入要删除的序号（回车返回）: " n || return 0
-    [[ -n $n ]] || return 0
+    read_user_input "$prompt" n || return "$(input_exit_status "$?" 0)"
+    [[ -n $n || ${VH_MENU_MODE:-0} == 1 ]] || return 0
     if [[ $n =~ ^[0-9]{1,9}$ ]] && ((10#$n >= 1 && 10#$n <= ${#pick[@]})); then
       n=$((10#$n))
       break
@@ -462,7 +464,7 @@ delete_rule() {
     log_err "序号无效，请输入 1-${#pick[@]} 之间的序号"
   done
   i=${pick[$((n - 1))]}
-  confirm_yes "确认删除第 $n 条规则？" || return 0
+  confirm_yes "确认删除第 $n 条规则？" || return "$(input_exit_status "$?" 0)"
   if [[ $be == iptables ]]; then
     local family=${R_FAMILY[$i]} raw=${R_RAW[$i]}
     ipt_has_line "$family" "$raw" || { log_err "规则已被其他程序修改，请刷新后重试"; return 1; }
@@ -487,7 +489,7 @@ delete_rule() {
 }
 
 menu() {
-  local be choice
+  local be choice rc
   while true; do
     be=$(backend)
     title "防火墙（$(backend_label "$be")）"
@@ -501,19 +503,21 @@ menu() {
     if [[ $be == nftables ]]; then
       echo 'nftables 已识别；vhm [15] 当前只读展示，端口放行与规则修改请在 1Panel 或系统对应的 nftables 管理方式中操作。'
       echo '  [3] 刷新   [0] 返回'
-      choice=$(read_choice '请选择：' '0 3') || return 0
+      choice=$(read_choice '请选择：' '0 3') || return "$(input_exit_status "$?" 0)"
       [[ $choice == 3 ]] && continue
       return 0
     fi
     echo "规则直接写入 $(backend_label "$be")，与 1Panel 防火墙页面实时一致。"
     echo "  [1] 添加规则   [2] 删除 vhm 创建的规则   [3] 刷新   [0] 返回"
-    choice=$(read_choice "请选择：" '0 1 2 3') || return 0
+    choice=$(read_choice "请选择：" '0 1 2 3') || return "$(input_exit_status "$?" 0)"
+    rc=0
     case $choice in
-      1) add_rule "$be" ;;
-      2) delete_rule "$be" ;;
+      1) add_rule "$be" || rc=$? ;;
+      2) delete_rule "$be" || rc=$? ;;
       3) ;;
       *) return 0 ;;
     esac
+    if ((rc == VH_EXIT_MENU || rc == VH_EXIT_INPUT_EOF)); then return "$rc"; fi
   done
 }
 

@@ -131,17 +131,29 @@ wait_port_allowed() {
       0) log_ok "防火墙已放行 $p/tcp"; return 0 ;;
       2)
         log_warn "当前防火墙是 $(fw_label)，无法自动判断 $p/tcp 是否已放行"
-        confirm_yes "确认已放行 $p/tcp？" && return 0
-        return 1
+        confirm_yes "确认已放行 $p/tcp？" || return "$(input_exit_status "$?")"
+        return 0
         ;;
     esac
     log_warn "防火墙尚未放行 $p/tcp。请在 1Panel →「主机」→「防火墙」或 vhm [15] 中放行端口 $p，协议 TCP。"
     echo "云服务器还要在服务商控制台的安全组里放行。"
-    read -r -p "放行后按 Enter 重新检查；输入 y 跳过检查（已用端口范围放行时）；输入 q 取消: " a || return 1
-    case $a in
-      q | Q) return 1 ;;
-      y | Y) return 0 ;;
-    esac
+    local prompt="放行后按 Enter 重新检查；输入 y 跳过检查（已用端口范围放行时）；输入 q 取消: "
+    [[ ${VH_MENU_MODE:-0} != 1 ]] || prompt="放行后按 Enter 重新检查；输入 y 跳过检查（已用端口范围放行时）；输入 0 返回管理台: "
+    while :; do
+      read_user_input "$prompt" a || return "$(input_exit_status "$?")"
+      case $a in
+        '') break ;;
+        y | Y) return 0 ;;
+        q | Q)
+          if [[ ${VH_MENU_MODE:-0} != 1 ]]; then return 1; fi
+          log_err "输入无效，请按 Enter 重新检查、输入 y 继续，或输入 0 返回管理台"
+          ;;
+        *)
+          if [[ ${VH_MENU_MODE:-0} != 1 ]]; then break; fi
+          log_err "输入无效，请按 Enter 重新检查、输入 y 继续，或输入 0 返回管理台"
+          ;;
+      esac
+    done
   done
 }
 

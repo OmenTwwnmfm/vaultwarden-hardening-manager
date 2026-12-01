@@ -509,7 +509,7 @@ access_grant_sudo() ( # 已在 with_lock 中；只写此次用户的独立授权
     esac
     _access_sudo_policy grant-check "$user" "$member" || return 1
     if [[ $phase == confirm ]]; then
-      VH_ASSUME_YES=0 confirm_yes "授予 $user 完整 sudo 权限？该用户可用自己的账户密码以 root 身份执行任意命令，相当于获得系统管理权。" || return 0
+      VH_ASSUME_YES=0 confirm_yes "授予 $user 完整 sudo 权限？该用户可用自己的账户密码以 root 身份执行任意命令，相当于获得系统管理权。" || return "$(input_exit_status "$?" 0)"
     fi
   done
 

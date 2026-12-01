@@ -307,10 +307,14 @@ summary() {
 }
 
 checkup_actions() {
-  local choice i choices
+  local choice i choices rc
   ((${#FIX_IDS[@]})) || return 0
   echo
-  choice=$(read_default_choice '打开按项处理菜单？[y/N] ' n 'y Y yes Yes YES n N no No NO') || return 0
+  if [[ ${VH_MENU_MODE:-0} == 1 ]]; then
+    choice=$(read_choice '打开按项处理菜单？输入 y / yes 打开，0 返回管理台：' 'y Y yes Yes YES 0') || return "$(input_exit_status "$?" 0)"
+  else
+    choice=$(read_default_choice '打开按项处理菜单？[y/N] ' n 'y Y yes Yes YES n N no No NO') || return 0
+  fi
   [[ ${choice,,} == y || ${choice,,} == yes ]] || return 0
   while ((${#FIX_IDS[@]})); do
     echo
@@ -321,9 +325,17 @@ checkup_actions() {
       choices+=" $((i + 1))"
     done
     echo '  [0] 返回管理台'
-    choice=$(read_default_choice '请选择要处理的项目：[0] ' 0 "$choices") || return 0
+    if [[ ${VH_MENU_MODE:-0} == 1 ]]; then
+      choice=$(read_choice '请选择要处理的项目（0 返回管理台）：' "$choices 0") || return "$(input_exit_status "$?" 0)"
+    else
+      choice=$(read_default_choice '请选择要处理的项目：[0] ' 0 "$choices") || return 0
+    fi
     [[ $choice == 0 ]] && return 0
-    run_checkup_action "${FIX_IDS[$((choice - 1))]}" || true
+    rc=0
+    run_checkup_action "${FIX_IDS[$((choice - 1))]}" || rc=$?
+    case $rc in
+      90|91) return "$rc" ;;
+    esac
     refresh_checkup_actions
   done
   log_info '没有其他可在此菜单处理的项目。'

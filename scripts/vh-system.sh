@@ -41,10 +41,10 @@ auto_updates() {
   echo "只自动安装系统的安全更新，不会升级 Docker 容器和 1Panel 应用；不会自动重启。"
   echo "  [1] 启用   [2] 关闭   [0] 返回"
   local c
-  c=$(read_choice "请选择：" '0 1 2') || return 0
+  c=$(read_choice "请选择：" '0 1 2') || return "$(input_exit_status "$?" 0)"
   case $c in
     1)
-      confirm_yes "安装并启用 unattended-upgrades？" || return 0
+      confirm_yes "安装并启用 unattended-upgrades？" || return "$(input_exit_status "$?" 0)"
       if ! dpkg -s unattended-upgrades >/dev/null 2>&1; then
         apt_install unattended-upgrades || return 1
       fi
@@ -60,7 +60,7 @@ auto_updates() {
       fi
       ;;
     2)
-      confirm_yes "关闭自动安全更新？" || return 0
+      confirm_yes "关闭自动安全更新？" || return "$(input_exit_status "$?" 0)"
       change_begin "关闭自动安全更新"
       au_write 0 || { change_rollback "$CHG_ID"; return 1; }
       change_status applied
@@ -88,7 +88,7 @@ sysctl_menu() {
     log_ok "所有参数均已是建议值"
     return 0
   fi
-  confirm_yes "写入 $SYSCTL_FILE 并立即生效？" || return 0
+  confirm_yes "写入 $SYSCTL_FILE 并立即生效？" || return "$(input_exit_status "$?" 0)"
   change_begin "内核网络参数加固" sysctl
   change_track "$SYSCTL_FILE" || { change_rollback "$CHG_ID"; return 1; }
   : >"$CHG_DIR/sysctl.prev"
@@ -111,8 +111,10 @@ sysctl_menu() {
   log_ok "内核网络参数已加固，重启后保持"
 }
 
-case ${1:-} in
-  auto-updates) need_root; with_lock auto_updates ;;
-  sysctl) need_root; with_lock sysctl_menu ;;
-  *) die "用法：vh-system.sh auto-updates|sysctl" ;;
-esac
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  case ${1:-} in
+    auto-updates) need_root; with_lock menu_loop auto_updates ;;
+    sysctl) need_root; with_lock sysctl_menu ;;
+    *) die "用法：vh-system.sh auto-updates|sysctl" ;;
+  esac
+fi

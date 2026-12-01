@@ -68,7 +68,7 @@ toggle_signups() {
   echo "  [1] 开启开放注册   [2] 关闭开放注册"
   echo "  [3] 开启邀请注册   [4] 关闭邀请注册   [0] 返回"
   local c key desc
-  c=$(read_choice "请选择：" '0 1 2 3 4') || return 0
+  c=$(read_choice "请选择：" '0 1 2 3 4') || return "$(input_exit_status "$?" 0)"
   case $c in
     1) key=signups_allowed want=true desc="开启开放注册" ;;
     2) key=signups_allowed want=false desc="关闭开放注册" ;;
@@ -83,7 +83,7 @@ set_signups_option() {
   local key=$1 want=$2 desc=$3
   [[ $key == signups_allowed && $want == true ]] &&
     log_warn "开启后任何能访问域名的人都可以注册账号。建议注册完自己的账号后立即关闭"
-  confirm_vw_change "$desc" || return 0
+  confirm_vw_change "$desc" || return "$(input_exit_status "$?" 0)"
   vw_apply "$desc" "$(printf '%s\t%s' "$key" "$want")"
 }
 
@@ -106,29 +106,32 @@ argon2_hash() { # 从标准输入读取密码，输出 PHC 格式 argon2id 哈�
 ensure_argon2() {
   command -v argon2 >/dev/null 2>&1 && return 0
   command -v apt-get >/dev/null 2>&1 || { log_err "需要 argon2 命令，请手动安装"; return 1; }
-  confirm_yes "生成哈希需要安装 argon2 软件包，现在安装？" || return 1
+  confirm_yes "生成哈希需要安装 argon2 软件包，现在安装？" || return $?
   apt_install argon2 || return 1
 }
 
 set_admin_token() {
-  ensure_argon2 || return 1
-  local mode pw pw2 hash
+  ensure_argon2 || return $?
+  local mode pw pw2 hash saved
   echo "  [1] 自动生成随机密码（推荐）   [2] 自己输入密码"
   while :; do
-    read -r -p "请选择 [1]：" mode || return 0
+    read_user_input "请选择 [1]：" mode || return "$(input_exit_status "$?" 0)"
     mode=${mode:-1}
     [[ $mode == 1 || $mode == 2 ]] && break
     log_err "请输入 1 或 2"
   done
   if [[ $mode == 2 ]]; then
     while :; do
-      read -r -s -p "输入后台密码（至少 12 位）：" pw || return 0
+      read_user_input "输入后台密码（至少 12 位）：" pw silent || return "$(input_exit_status "$?" 0)"
       echo
-      read -r -s -p "再输入一次：" pw2 || return 0
-      echo
-      if [[ $pw != "$pw2" ]]; then log_err "两次输入不一致，请重新输入"; continue; fi
       if ((${#pw} < 12)); then log_err "密码太短，请重新输入至少 12 位的密码"; continue; fi
       break
+    done
+    while :; do
+      read_user_input "再输入一次：" pw2 silent || return "$(input_exit_status "$?" 0)"
+      echo
+      [[ $pw == "$pw2" ]] && break
+      log_err "两次输入不一致，请再次确认刚才的密码"
     done
   else
     pw=$(head -c 24 /dev/urandom | base64 | tr -d '/+=\n' | head -c 28)
@@ -138,11 +141,16 @@ set_admin_token() {
   if [[ ${mode:-1} != 2 ]]; then
     echo
     printf '%s后台密码（只显示这一次，请立即保存到密码管理器）：%s\n\n    %s\n\n' "$C_Y" "$C_0" "$pw"
-    read -r -p "已保存？按 Enter 继续 " _ || true
+    while :; do
+      read_user_input "已保存？按 Enter 继续（0 返回管理台） " saved || return "$(input_exit_status "$?" 0)"
+      [[ ${VH_MENU_MODE:-0} == 1 ]] || break
+      [[ -z $saved ]] && break
+      log_err "保存后请按 Enter 继续，或输入 0 返回管理台"
+    done
   fi
   unset pw pw2
   log_info "config.json 中只保存 argon2 哈希，不保存密码本身"
-  confirm_vw_change "开启后台并设置该密码" || return 0
+  confirm_vw_change "开启后台并设置该密码" || return "$(input_exit_status "$?" 0)"
   vw_apply "设置后台 ADMIN 令牌（argon2）" "$(printf 'admin_token\t"%s"\ndisable_admin_token\tfalse' "$hash")"
 }
 
@@ -153,7 +161,7 @@ disable_admin() {
     return 0
   fi
   log_info "关闭后 /admin 页面不可访问；以后需要时可在这里重新开启"
-  confirm_vw_change "关闭后台 /admin" || return 0
+  confirm_vw_change "关闭后台 /admin" || return "$(input_exit_status "$?" 0)"
   # 空字符串会覆盖 1Panel 应用参数中的 ADMIN_TOKEN，使后台保持关闭
   vw_apply "关闭后台 ADMIN" "$(printf 'admin_token\t""\ndisable_admin_token\tfalse')"
 }
@@ -177,10 +185,10 @@ admin_menu() {
   echo "  [2] 关闭后台"
   echo "  [0] 返回"
   local c
-  c=$(read_choice "请选择：" '0 1 2') || return 0
+  c=$(read_choice "请选择：" '0 1 2') || return "$(input_exit_status "$?" 0)"
   case $c in
-    1) set_admin_token ;;
-    2) disable_admin ;;
+    1) set_admin_token || return $? ;;
+    2) disable_admin || return $? ;;
     0) return 0 ;;
   esac
   echo
@@ -226,14 +234,19 @@ PY
 
 # ---------- 安全选项 ----------
 prompt_domain_set() {
-  local value
+  local value prompt='输入 HTTPS DOMAIN（留空取消）：'
+  [[ ${VH_MENU_MODE:-0} != 1 ]] || prompt='输入 HTTPS DOMAIN（0 返回管理台）：'
   echo "请输入已配置 HTTPS 的 Vaultwarden 公开地址。修改 DOMAIN 不会设置 DNS、证书或反向代理。"
   while true; do
-    IFS= read -r -p "输入 HTTPS DOMAIN（留空取消）：" value || return 0
-    [[ -n $value ]] || return 0
+    read_user_input "$prompt" value || return "$(input_exit_status "$?" 0)"
+    if [[ -z $value ]]; then
+      [[ ${VH_MENU_MODE:-0} == 1 ]] || return 0
+      log_err "DOMAIN 不能为空，请输入 HTTPS 地址，或输入 0 返回管理台"
+      continue
+    fi
     if vw_domain_validate "$value"; then break; fi
   done
-  confirm_vw_change "将 Vaultwarden DOMAIN 设置为 $value" || return 0
+  confirm_vw_change "将 Vaultwarden DOMAIN 设置为 $value" || return "$(input_exit_status "$?" 0)"
   vw_domain_set "$value"
 }
 
@@ -246,7 +259,7 @@ domain_set_from_checkup() {
 
 domain_menu() {
   need_instance
-  local cur src choice fallback
+  local cur src choice fallback rc
   cur=$(vw_eff domain DOMAIN "")
   src=$(vw_src domain DOMAIN)
   title "Vaultwarden DOMAIN"
@@ -258,7 +271,11 @@ domain_menu() {
   echo "  [2] 移除 config.json 覆盖，恢复 1Panel 环境变量 / 默认值"
   echo "  [0] 返回"
   while true; do
-    choice=$(read_default_choice "请选择：[0] " 0 '0 1 2') || return 0
+    if [[ ${VH_MENU_MODE:-0} == 1 ]]; then
+      choice=$(read_choice "请选择（0 返回管理台）：" '0 1 2') || return "$(input_exit_status "$?" 0)"
+    else
+      choice=$(read_default_choice "请选择：[0] " 0 '0 1 2') || return "$(input_exit_status "$?" 0)"
+    fi
     case ${choice:-0} in
       0) return 0 ;;
       1) prompt_domain_set; return $? ;;
@@ -273,7 +290,11 @@ domain_menu() {
           continue
         fi
         echo "移除覆盖后将使用 DOMAIN 环境变量：${fallback:-未设置（Vaultwarden 默认值）}"
-        confirm_vw_change "恢复 1Panel 环境变量 / 默认值" || continue
+        confirm_vw_change "恢复 1Panel 环境变量 / 默认值" || {
+          rc=$?
+          [[ ${VH_MENU_MODE:-0} != 1 ]] || return "$rc"
+          continue
+        }
         vw_domain_reset
         return $? ;;
       *) log_err "无效选项，请输入 0、1 或 2；当前仍停留在 DOMAIN 菜单。" ;;
@@ -293,7 +314,7 @@ set_data_permissions() (
     3) log_ok "敏感数据路径已没有组及其他用户权限。"; return 0 ;;
     *) return 1 ;;
   esac
-  confirm_vw_change "收紧以上数据路径权限" || return 0
+  confirm_vw_change "收紧以上数据路径权限" || return "$(input_exit_status "$?" 0)"
   change_begin "收紧 Vaultwarden 数据目录敏感路径权限" vw-permissions || return 1
   if ! vw_permissions_apply "$CHG_DIR"; then
     if [[ -f $CHG_DIR/permissions.json ]]; then
@@ -335,7 +356,7 @@ options_menu() {
   echo "  [9] 收紧数据目录敏感路径权限"
   echo "  [0] 返回"
   local c upd="" desc
-  c=$(read_choice "请选择：" '0 1 2 3 4 5 6 7 8 9') || return 0
+  c=$(read_choice "请选择：" '0 1 2 3 4 5 6 7 8 9') || return "$(input_exit_status "$?" 0)"
   case $c in
     0) return 0 ;;
     1) upd=$(printf 'password_hints_allowed\t%s' "$([[ $hints == true ]] && echo false || echo true)") desc="密码提示：$(onoff "$([[ $hints == true ]] && echo false || echo true)")" ;;
@@ -345,7 +366,7 @@ options_menu() {
     5 | 7)
       local who
       echo "可创建组织的用户：all = 所有人，none = 禁止所有人，或填写邮箱（多个用英文逗号分隔）"
-      who=$(read_default_validated "设置为" "${org:-all}" valid_org_creation_users '格式无效，请重新输入') || return 0
+      who=$(read_default_validated "设置为" "${org:-all}" valid_org_creation_users '格式无效，请重新输入') || return "$(input_exit_status "$?" 0)"
       [[ $who == all ]] && who=""
       if [[ $c == 5 ]]; then
         upd=$(printf 'org_creation_users\t"%s"' "$who") desc="可创建组织的用户：${who:-所有人}"
@@ -354,31 +375,32 @@ options_menu() {
         desc="Vaultwarden 推荐安全选项"
       fi
       ;;
-    8) domain_menu; return $? ;;
+    8) menu_loop domain_menu; return $? ;;
     9) set_data_permissions; return $? ;;
     6)
       local svc
-      svc=$(read_default_choice "图标服务（internal / bitwarden / duckduckgo / google）[internal] " internal 'internal bitwarden duckduckgo google') || return 0
+      svc=$(read_default_choice "图标服务（internal / bitwarden / duckduckgo / google）[internal] " internal 'internal bitwarden duckduckgo google') || return "$(input_exit_status "$?" 0)"
       upd=$(printf 'icon_service\t"%s"' "$svc") desc="图标服务：$svc"
       ;;
     *) return 0 ;;
   esac
-  confirm_vw_change "应用「$desc」" || return 0
+  confirm_vw_change "应用「$desc」" || return "$(input_exit_status "$?" 0)"
   vw_apply "$desc" "$upd"
 }
 
 valid_org_creation_users() { [[ $1 =~ ^[A-Za-z0-9._%+@,-]+$ ]]; }
 
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 case ${1:-status} in
   status) show_status ;;
-  signups) need_root; with_lock toggle_signups ;;
+  signups) need_root; with_lock menu_loop toggle_signups ;;
   signups-off) need_root; with_lock signups_off ;;
-  admin) need_root; with_lock admin_menu ;;
+  admin) need_root; with_lock menu_loop admin_menu ;;
   admin-off) need_root; with_lock disable_admin ;;
   users) list_users ;;
-  domain) need_root; with_lock domain_menu ;;
+  domain) need_root; with_lock menu_loop domain_menu ;;
   domain-set) need_root; with_lock domain_set_from_checkup ;;
   permissions) need_root; with_lock set_data_permissions ;;
-  options) need_root; with_lock options_menu ;;
+  options) need_root; with_lock menu_loop options_menu ;;
   *) die "未知参数：$1" ;;
 esac

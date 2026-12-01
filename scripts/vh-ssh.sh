@@ -10,6 +10,19 @@ PAM_GA_LINE='auth required pam_google_authenticator.so'
 PAM_MARK='#vhm# '
 GA_ISSUER=VPS-SSH
 
+# 控制台导航状态必须穿过 SSH 向导传给主菜单；独立命令保留原取消返回值。
+_ssh_input_status() {
+  if declare -F input_exit_status >/dev/null 2>&1; then
+    input_exit_status "$@"
+    return
+  fi
+  if [[ ${VH_MENU_MODE:-0} == 1 && ( $1 == 90 || $1 == 91 ) ]]; then
+    printf '%s\n' "$1"
+  else
+    printf '%s\n' "${2:-1}"
+  fi
+}
+
 # 终端二维码：优先用 qrencode 命令；没有时通过 ctypes 直接调用 libqrencode
 # （安装 libpam-google-authenticator 时会一并安装 libqrencode4）。内容经环境变量传入，不出现在命令行
 QR_PY=$(
@@ -187,23 +200,26 @@ list_keys() {
 
 add_key() {
   local line tmp fp
-  echo "请粘贴一行公钥（以 ssh-ed25519 / ssh-rsa / ecdsa-sha2-* 开头），回车结束："
-  read -r line || return 0
-  [[ -n $line ]] || return 0
-  tmp=$(mktemp)
-  printf '%s\n' "$line" >"$tmp"
-  if ! fp=$(ssh-keygen -l -f "$tmp" 2>/dev/null | awk '{ print $2 }'); then
+  while :; do
+    echo "请粘贴一行公钥（以 ssh-ed25519 / ssh-rsa / ecdsa-sha2-* 开头）："
+    read_user_input '' line || return "$(_ssh_input_status "$?" 0)"
+    if [[ -z $line && ${VH_MENU_MODE:-0} != 1 ]]; then return 0; fi
+    tmp=$(mktemp) || return 1
+    printf '%s\n' "$line" >"$tmp"
+    if fp=$(ssh-keygen -l -f "$tmp" 2>/dev/null | awk '{ print $2 }'); then
+      rm -f -- "$tmp"
+      break
+    fi
     rm -f -- "$tmp"
-    log_err "不是有效的公钥，未添加"
-    return 1
-  fi
-  rm -f -- "$tmp"
+    log_err "不是有效的公钥，请重新粘贴"
+    [[ ${VH_MENU_MODE:-0} == 1 ]] || return 1
+  done
   load_keys
   local k
   for k in "${KEY_FP[@]}"; do
     [[ $k == "$fp" ]] && { log_info "该密钥已存在（$fp）"; return 0; }
   done
-  confirm_yes "添加密钥 $fp 到 root 的授权列表？" || return 0
+  confirm_yes "添加密钥 $fp 到 root 的授权列表？" || return "$(_ssh_input_status "$?" 0)"
   change_begin "添加 root 登录密钥 $fp"
   install -d -m 700 "$(dirname "$ROOT_KEYS")"
   change_track "$ROOT_KEYS" || return 1
@@ -219,7 +235,7 @@ del_key() {
   local n i cur choices=0
   ((${#KEY_FP[@]} > 0)) || { log_warn "没有可删除的密钥"; return 0; }
   for ((i = 1; i <= ${#KEY_FP[@]}; i++)); do choices+=" $i"; done
-  n=$(read_default_choice "输入要删除的序号（回车取消）: " 0 "$choices") || return 0
+  n=$(read_default_choice "输入要删除的序号: " 0 "$choices") || return "$(_ssh_input_status "$?" 0)"
   [[ $n != 0 ]] || return 0
   i=$((n - 1))
   if ((${#KEY_FP[@]} == 1)); then
@@ -231,7 +247,7 @@ del_key() {
     log_err "这是当前会话正在使用的密钥。请先用其他密钥登录，再删除它"
     return 1
   fi
-  confirm_yes "删除密钥 ${KEY_FP[$i]}  ${KEY_DESC[$i]}？" || return 0
+  confirm_yes "删除密钥 ${KEY_FP[$i]}  ${KEY_DESC[$i]}？" || return "$(_ssh_input_status "$?" 0)"
   change_begin "删除 root 登录密钥 ${KEY_FP[$i]}"
   change_track "$ROOT_KEYS" || return 1
   sed -i "${KEY_LINE[$i]}d" "$ROOT_KEYS"
@@ -249,13 +265,15 @@ keys_menu() {
     list_keys
     echo
     echo "  [1] 添加密钥   [2] 删除密钥   [0] 返回"
-    local c
-    c=$(read_choice "请选择：" '0 1 2') || return 0
+    local c rc
+    c=$(read_choice "请选择：" '0 1 2') || return "$(_ssh_input_status "$?" 0)"
+    rc=0
     case $c in
-      1) add_key ;;
-      2) del_key ;;
+      1) add_key || rc=$? ;;
+      2) del_key || rc=$? ;;
       0) return 0 ;;
     esac
+    case $rc in 90 | 91) return "$rc" ;; esac
   done
 }
 
@@ -419,8 +437,8 @@ change_port() {
   mapfile -t cur <<<"$current_ports"
   echo "当前端口：${cur[*]}"
   while :; do
-    read -r -p "新端口（1024-65535，回车取消）: " new || return 0
-    [[ -n $new ]] || return 0
+    read_user_input "新端口（1024-65535）: " new || return "$(_ssh_input_status "$?" 0)"
+    if [[ -z $new && ${VH_MENU_MODE:-0} != 1 ]]; then return 0; fi
     if [[ ! $new =~ ^[0-9]{1,5}$ ]] || ((10#$new < 1024 || 10#$new > 65535)); then
       log_err "端口需在 1024-65535 之间，请重新输入"
       continue
@@ -435,11 +453,11 @@ change_port() {
   done
   others=$(grep -lisE '^[[:space:]]*Port[[:space:]=]' "$(dirname "$SSHD_DROPIN")"/*.conf 2>/dev/null | grep -vF "$SSHD_DROPIN" || true)
   [[ -n $others ]] && log_warn "以下文件也设置了 Port；如果旧端口不能关闭，本次会回滚：$others"
-  wait_port_allowed "$new" || { log_info "已取消"; return 0; }
+  wait_port_allowed "$new" || return "$(_ssh_input_status "$?" 0)"
   echo
   echo "步骤：先同时监听 ${cur[*]} 和 $new → 你用新端口登录确认 → 关闭旧端口。"
   [[ -f $F2B_JAIL ]] && echo "Fail2Ban 的 SSH 防护会自动同步到端口 $new。"
-  confirm_yes "确认把 SSH 端口改为 $new？" || return 0
+  confirm_yes "确认把 SSH 端口改为 $new？" || return "$(_ssh_input_status "$?" 0)"
 
   if [[ -f $F2B_JAIL ]]; then hooks+=(fail2ban); fi
   if socket_needs_port_sync; then sync_socket=1; fi
@@ -456,7 +474,7 @@ change_port() {
     guard_abort
     return 1
   fi
-  test_ssh_change "$(test_cmd "$new")" || return 1
+  test_ssh_change "$(test_cmd "$new")" || return "$?"
 
   # 第二步：关闭旧端口
   if ! { set_ports "$sync_socket" "$new" && expect_ports "$new" && ssh_reload; }; then
@@ -502,7 +520,7 @@ disable_x11_forwarding() {
   fi
   echo "$user 当前生效值：$current"
   echo "将在 vhm 的全局 SSH 配置中设置 X11Forwarding no，核对 $user 的生效值；其他 Match 规则可以单独设定。"
-  confirm_yes "关闭 X11 转发？修改后需在新的 SSH 窗口验证登录" || return 0
+  confirm_yes "关闭 X11 转发？修改后需在新的 SSH 窗口验证登录" || return "$(_ssh_input_status "$?" 0)"
   change_begin "关闭 SSH X11 转发" sshd
   if ! change_track "$SSHD_CONFIG" || ! change_track "$SSHD_DROPIN"; then
     log_err "无法保存修改前的 SSH 配置，未修改"
@@ -515,7 +533,7 @@ disable_x11_forwarding() {
     guard_abort
     return 1
   fi
-  test_ssh_change "ssh -o ControlMaster=no -o ControlPath=none -p $port $test_user@$host" || return 1
+  test_ssh_change "ssh -o ControlMaster=no -o ControlPath=none -p $port $test_user@$host" || return "$?"
   guard_confirm || return 1
   log_ok "X11 转发已关闭（变更 $CHG_ID，可在 [25] 回滚）"
 }
@@ -525,7 +543,7 @@ ga_installed() { [[ -e /lib/x86_64-linux-gnu/security/pam_google_authenticator.s
 
 ga_install() {
   ga_installed && command -v google-authenticator >/dev/null 2>&1 && return 0
-  confirm_yes "需要安装 libpam-google-authenticator（动态口令模块），现在安装？" || return 1
+  confirm_yes "需要安装 libpam-google-authenticator（动态口令模块），现在安装？" || return "$(_ssh_input_status "$?" 1)"
   apt_install libpam-google-authenticator || return 1
 }
 
@@ -548,7 +566,7 @@ sys.exit(1)
 
 # 生成新绑定到临时文件并校验一次动态口令；成功后输出临时文件路径
 ga_bind_new() {
-  local f="$GA_FILE.vhm-new" code i
+  local f="$GA_FILE.vhm-new" code i=0 rc
   rm -f -- "$f"
   time_synced || log_warn "系统时间未同步，动态口令可能校验失败（timedatectl set-ntp true）"
   local out
@@ -566,19 +584,36 @@ ga_bind_new() {
   unset out
   ga_show_qr "$f" >&2 || { rm -f -- "$f"; return 1; }
   echo >&2
-  for i in 1 2 3; do
-    read -r -p "输入验证器上显示的 6 位动态口令: " code || break
+  while [[ ${VH_MENU_MODE:-0} == 1 ]] || ((i < 3)); do
+    i=$((i + 1))
+    read_user_input "输入验证器上显示的 6 位动态口令: " code || {
+      rc=$?
+      rm -f -- "$f"
+      return "$(_ssh_input_status "$rc" 1)"
+    }
     if [[ $code =~ ^[0-9]{6}$ ]] && totp_check "$f" <<<"$code"; then
       log_ok "动态口令正确" >&2
       echo >&2
       printf '%s请把下面 5 个应急码抄下来保存在安全的地方（每个只能用一次，手机丢失时使用）：%s\n' "$C_Y" "$C_0" >&2
       grep -E '^[0-9]{8}$' "$f" | sed 's/^/    /' >&2
-      read -r -p "已保存应急码？按 Enter 继续 " _ || true
+      if [[ ${VH_MENU_MODE:-0} == 1 ]]; then
+        confirm_yes '已把应急码保存在安全的地方，继续绑定？' >&2 || {
+          rc=$?
+          rm -f -- "$f"
+          return "$rc"
+        }
+      else
+        read -r -p "已保存应急码？按 Enter 继续 " _ || true
+      fi
       chmod 400 "$f"
       echo "$f"
       return 0
     fi
-    log_warn "动态口令不正确（还剩 $((3 - i)) 次）" >&2
+    if [[ ${VH_MENU_MODE:-0} == 1 ]]; then
+      log_warn '动态口令不正确，请重新输入；输入 0 返回管理台。' >&2
+    else
+      log_warn "动态口令不正确（还剩 $((3 - i)) 次）" >&2
+    fi
   done
   rm -f -- "$f"
   log_err "未通过校验，绑定已取消"
@@ -648,7 +683,7 @@ auth_mode_label() {
 change_root_password() {
   title "修改 root 系统密码"
   echo "通过系统 passwd 修改，输入内容不会回显。vhm 不读取或保存新旧密码。"
-  confirm_yes "继续修改 root 密码？" || return 0
+  confirm_yes "继续修改 root 密码？" || return "$(_ssh_input_status "$?" 0)"
   passwd root || { log_err "passwd 未能修改 root 密码"; return 1; }
   log_ok "root 系统密码已更新"
 }
@@ -680,8 +715,8 @@ configure_auth_mode() {
   fi
   if ((need_totp)); then
     time_synced || log_warn "系统时间未同步，TOTP 可能校验失败"
-    ga_install || return 1
-    [[ -f $GA_FILE ]] || newga=$(ga_bind_new) || return 1
+    ga_install || return "$?"
+    [[ -f $GA_FILE ]] || newga=$(ga_bind_new) || return "$?"
   fi
   case $mode in
     password) log_warn "密码单独登录不建议用于公网 VPS" ;;
@@ -691,7 +726,11 @@ configure_auth_mode() {
       echo "请保持当前窗口，另开窗口测试密钥 + 动态口令登录。"
       ;;
   esac
-  confirm_yes "将 SSH 登录方式改为：$(auth_mode_label "$mode")？" || { [[ -z $newga ]] || rm -f -- "$newga"; return 0; }
+  confirm_yes "将 SSH 登录方式改为：$(auth_mode_label "$mode")？" || {
+    local rc=$?
+    [[ -z $newga ]] || rm -f -- "$newga"
+    return "$(_ssh_input_status "$rc" 0)"
+  }
   change_begin "SSH 登录方式：$(auth_mode_label "$mode")" sshd
   has_dropin_include || need_include=1
   if ! { { ((need_include == 0)) || change_track "$SSHD_CONFIG"; } && change_track "$PAM_SSHD" && change_track "$SSHD_DROPIN" &&
@@ -725,7 +764,7 @@ configure_auth_mode() {
     guard_abort
     return 1
   fi
-  test_ssh_change "$(test_cmd)" || return 1
+  test_ssh_change "$(test_cmd)" || return "$?"
   guard_confirm || return 1
   log_ok "SSH 登录方式已改为：$(auth_mode_label "$mode")"
 }
@@ -735,9 +774,9 @@ auth_mode_menu() {
 }
 
 tfa_rebind() {
-  ga_install || return 1
+  ga_install || return "$?"
   local newga guarded=0
-  newga=$(ga_bind_new) || return 1
+  newga=$(ga_bind_new) || return "$?"
   change_begin "重新绑定 root 动态口令"
   if ! change_track "$GA_FILE"; then
     rm -f -- "$newga"
@@ -757,7 +796,7 @@ tfa_rebind() {
   fi
   if ((guarded)); then
     log_info "旧的动态口令和应急码已失效"
-    guard_wait_confirm "$(test_cmd)" || return 1
+    guard_wait_confirm "$(test_cmd)" || return "$?"
     guard_confirm || return 1
   else
     change_status applied || { log_err "已更新动态口令，但无法记录变更状态"; return 1; }
@@ -780,7 +819,7 @@ tfa_codes() {
 tfa_qr() {
   [[ -f $GA_FILE ]] || { log_warn "root 尚未绑定动态口令，请先用 [06] 启用 2FA"; return 0; }
   log_warn "二维码和密钥就等于你的动态口令。请确认周围没人看屏幕，终端也没有在录屏或记录会话日志"
-  confirm_yes "显示 root 的动态口令二维码？" || return 0
+  confirm_yes "显示 root 的动态口令二维码？" || return "$(_ssh_input_status "$?" 0)"
   echo
   ga_show_qr "$GA_FILE"
   echo
@@ -791,7 +830,7 @@ tfa_qr() {
 tfa_disable() {
   tfa_enabled || tfa_pam_on || tfa_pam_nullok || { log_info "2FA 未启用"; return 0; }
   echo "关闭 2FA 后将改为仅 SSH 密钥登录。动态口令绑定文件会保留，以后可再次启用。"
-  confirm_yes "关闭 2FA 并切换到密钥登录？" || return 0
+  confirm_yes "关闭 2FA 并切换到密钥登录？" || return "$(_ssh_input_status "$?" 0)"
   configure_auth_mode key
 }
 
@@ -804,6 +843,10 @@ tfa_manage() {
 }
 
 tfa_legacy_manage() {
+  menu_loop tfa_legacy_menu_step
+}
+
+tfa_legacy_menu_step() {
   title "2FA 管理"
   if tfa_enabled; then
     log_ok "2FA 已启用：$(auth_mode_label "$(ssh_auth_mode)")"
@@ -819,7 +862,7 @@ tfa_legacy_manage() {
   echo "  [4] 关闭 2FA"
   echo "  [0] 返回"
   local c
-  c=$(read_choice "请选择：" '0 1 2 3 4') || return 0
+  c=$(read_choice "请选择：" '0 1 2 3 4') || return "$(_ssh_input_status "$?" 0)"
   case $c in
     1) tfa_qr ;;
     2) tfa_rebind ;;

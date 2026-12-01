@@ -7,9 +7,18 @@ source "$VH_DIR/vh-common.sh"
 
 run() {
   local rc=0
-  bash "$VH_DIR/$1" "${@:2}" || rc=$?
+  VH_MENU_MODE=1 bash "$VH_DIR/$1" "${@:2}" || rc=$?
+  case $rc in
+    "$VH_EXIT_MENU") return 0 ;;
+    "$VH_EXIT_INPUT_EOF") exit 0 ;;
+  esac
   ((rc == 0 || rc == 1)) || log_warn "操作结束（退出码 $rc）"
-  pause
+  pause || {
+    local pause_rc=$?
+    [[ $pause_rc == "$VH_EXIT_MENU" ]] && return 0
+    [[ $pause_rc == "$VH_EXIT_INPUT_EOF" ]] && exit 0
+    return "$pause_rc"
+  }
 }
 
 first_setup_apply() {
@@ -52,7 +61,7 @@ first_setup() {
     (with_lock first_setup_apply) || rc=$?
     ((rc != VH_EXIT_LOCKED)) || log_warn "首次配置未执行（退出码 $rc）"
   fi
-  pause
+  pause || return $?
 }
 
 restart_menu() {
@@ -78,11 +87,11 @@ update_source() { # 菜单 [27]
   log_info "正在检查 GitHub 更新……"
   source_check || rc=$?
   if ((rc == VH_SOURCE_AVAILABLE)) && offer_update; then
-    pause
+    pause || return $?
     restart_menu
   fi
   ((rc == 0)) && log_ok "已是最新版本（v$VH_VERSION）"
-  pause
+  pause || return $?
 }
 
 auto_update_source() { # 每次启动菜单时按 AUTO_UPDATE 检查一次
@@ -239,10 +248,20 @@ PYMENU
 
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 while true; do
+  export VH_MENU_MODE=1
   auto_update_source
   [[ -t 1 ]] && clear
   render_menu
-  read -r -p "请选择：" c || exit 0
+  c=''
+  if read_user_input '请选择：' c; then
+    :
+  else
+    rc=$?
+    case $rc in
+      "$VH_EXIT_MENU" | "$VH_EXIT_INPUT_EOF") exit 0 ;;
+      *) exit 0 ;;
+    esac
+  fi
   case "$c" in
     0 | 00) exit 0 ;;
     01 | 1) first_setup ;;

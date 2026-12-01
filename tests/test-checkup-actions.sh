@@ -78,9 +78,14 @@ SH
 cat >"$T/action.sh" <<'SH'
 set -eu
 [[ $# == 1 ]] || exit 2
-read -r response || exit 1
+source "$CHECKUP_TEST_REPO/scripts/lib/base.sh"
+C_R='' C_G='' C_Y='' C_B='' C_D='' C_0=''
+while :; do
+  read_user_input '确认处理？输入 yes 继续，0 返回管理台：' response || exit "$(input_exit_status "$?" 1)"
+  [[ $response != yes ]] || break
+  log_err '确认无效，请输入 yes 或 0 返回管理台'
+done
 printf '%s %s %s\n' "${0##*/}" "$1" "$response" >>"$CHECKUP_TEST_DIR/calls"
-[[ $response == yes ]] || exit 1
 touch "$CHECKUP_TEST_DIR/$1.done"
 SH
 for script in ssh fail2ban system vaultwarden; do
@@ -88,28 +93,33 @@ for script in ssh fail2ban system vaultwarden; do
 done
 
 fail() { printf 'FAIL checkup-actions: %s\n' "$*" >&2; exit 1; }
-run_menu() { printf '%s\n' 02 "$@" 00 | bash "$T/vh-manager.sh" 2>&1; }
+run_menu() { printf '%s\n' 02 "$@" 0 00 | bash "$T/vh-manager.sh" 2>&1; }
 
-# Declining the post-report menu and returning from it must not dispatch work.
-screen=$(run_menu '') || fail '体检报告无法返回主菜单'
-[[ $screen == *'体检完成'* && $screen != *'可处理项目：'* && ! -e $T/calls ]] || fail '默认拒绝仍打开处理菜单'
+# Empty, misspelled, and negative answers remain at the post-report question;
+# only explicit 0 leaves it without dispatching work.
+screen=$(run_menu '' typo no 0) || fail '体检报告无法返回主菜单'
+[[ $screen == *'体检完成'* && $screen != *'可处理项目：'* && ! -e $T/calls ]] || fail '按 0 前不应分发处理命令'
+[[ $(grep -Fc '输入无效' <<<"$screen") == 3 ]] || fail '体检后的空输入或错误输入没有留在原步骤'
 screen=$(run_menu y 0) || fail '按项处理菜单无法返回主菜单'
 [[ $screen == *'可处理项目：'* && ! -e $T/calls ]] || fail '输入 0 时不应分发处理命令'
+screen=$(run_menu y 1 0) || fail '处理向导中的 0 无法返回主菜单'
+[[ $(grep -Fc '可处理项目：' <<<"$screen") == 1 && ! -e $T/calls ]] || fail '处理向导中的 0 被吞掉，仍返回体检子菜单'
+screen=$(printf '02\ny\n1\n' | bash "$T/vh-manager.sh" 2>&1) || fail '处理向导 EOF 没有正常结束'
+[[ ! -e $T/calls && $screen != *'退出码 91'* ]] || fail 'EOF 被当成修改确认或普通错误'
 
 # Supply valid interactive answers to the actual launcher. With pending
 # findings it must still print just the report and leave the action stubs idle.
 screen=$(printf 'y\n1\nyes\n' | bash "$T/vh-launcher.sh" checkup 2>&1) || fail "只读入口失败：$screen"
 [[ $screen == *'体检完成'* && $screen != *'可处理项目：'* && ! -e $T/calls ]] || fail 'vhm checkup 进入了修改流程'
 
-# Cancel the first X11 action, then fix all findings. The original index 7
-# becomes invalid after X11 is fixed. The remaining actions move up to 1.
-screen=$(run_menu typo y wrong 1 no 1 yes 7 1 yes 1 yes 1 yes 1 yes 1 yes 1 yes) || fail "逐项处理流程失败：$screen"
+# Retry a negative answer within the first action, then fix all findings. The
+# original index 7 becomes invalid after X11 is fixed; the remaining items move up.
+screen=$(run_menu typo y wrong 1 no yes 7 1 yes 1 yes 1 yes 1 yes 1 yes 1 yes) || fail "逐项处理流程失败：$screen"
 [[ $(grep -Fc '输入无效' <<<"$screen") == 3 ]] || fail '拼写错误或刷新后失效的编号没有重问'
-[[ $(grep -Fc '[1] 关闭 X11 转发' <<<"$screen") == 2 ]] || fail '取消后 X11 项消失，或成功后未移除'
+[[ $(grep -Fc '[1] 关闭 X11 转发' <<<"$screen") == 1 ]] || fail '确认填错后退回了体检子菜单，或成功后未移除项目'
 [[ $screen == *'已开启（operator）'* && $screen == *'[1] 配置并启动 Fail2Ban'* ]] || fail '未按 SSH 登录用户检查 X11，或修复后未重新编号'
 [[ $screen == *'没有其他可在此菜单处理的项目'* ]] || fail '处理完毕未退出'
 cat >"$T/expected" <<'EOF'
-vh-ssh.sh x11-off no
 vh-ssh.sh x11-off yes
 vh-fail2ban.sh setup yes
 vh-system.sh sysctl yes

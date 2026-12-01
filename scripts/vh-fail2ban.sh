@@ -51,7 +51,7 @@ setup() {
   title "Fail2Ban SSH 防护"
   if ! command -v fail2ban-client >/dev/null 2>&1; then
     command -v apt-get >/dev/null 2>&1 || { log_err "未找到 apt-get，请手动安装 fail2ban"; return 1; }
-    confirm_yes "未安装 Fail2Ban，现在安装？" || return 0
+    confirm_yes "未安装 Fail2Ban，现在安装？" || return "$(input_exit_status "$?" 0)"
     apt_install fail2ban || return 1
     if [[ $(log_backend) == systemd ]] && ! python3 -c 'import systemd' 2>/dev/null; then
       apt_install python3-systemd || log_warn "python3-systemd 未安装，Fail2Ban 的 journal 后端可能不可用"
@@ -62,17 +62,17 @@ setup() {
   me=$(my_ip)
   echo "SSH 端口（自动识别）：${port:-22}"
   [[ -d /opt/1panel ]] && log_warn "如果 1Panel「Fail2ban」页面也启用了 sshd 防护，两边会重复封禁，建议只保留 vhm 这一份"
-  maxretry=$(read_default_validated "最多允许失败几次" "$(jail_get maxretry 5)" valid_retry_count '失败次数需为 1-99，请重新输入') || return 0
-  findtime=$(read_default_validated "统计时间窗口（如 10m、1h）" "$(jail_get findtime 10m)" valid_time '时间格式无效，请重新输入') || return 0
-  bantime=$(read_default_validated "封禁时长（如 1h、1d；-1 为永久）" "$(jail_get bantime 1d)" valid_time '时间格式无效，请重新输入') || return 0
+  maxretry=$(read_default_validated "最多允许失败几次" "$(jail_get maxretry 5)" valid_retry_count '失败次数需为 1-99，请重新输入') || return "$(input_exit_status "$?" 0)"
+  findtime=$(read_default_validated "统计时间窗口（如 10m、1h）" "$(jail_get findtime 10m)" valid_time '时间格式无效，请重新输入') || return "$(input_exit_status "$?" 0)"
+  bantime=$(read_default_validated "封禁时长（如 1h、1d；-1 为永久）" "$(jail_get bantime 1d)" valid_time '时间格式无效，请重新输入') || return "$(input_exit_status "$?" 0)"
   ignore=$(jail_get ignoreip || true)
   ignore=${ignore#127.0.0.1/8 ::1}
   ignore=${ignore# }
   [[ -z $ignore && -n $me ]] && ignore=$me
-  ignore=$(read_default_validated "白名单 IP（空格分隔，可留空；当前连接 IP：${me:-未知}）" "$ignore" valid_ips '白名单格式无效，请重新输入') || return 0
+  ignore=$(read_default_validated "白名单 IP（空格分隔，可留空；当前连接 IP：${me:-未知}）" "$ignore" valid_ips '白名单格式无效，请重新输入') || return "$(input_exit_status "$?" 0)"
   echo
   echo "将写入 $F2B_JAIL：端口 ${port:-22}，${findtime} 内失败 ${maxretry} 次封禁 ${bantime}，白名单 ${ignore:-无}"
-  confirm_yes "确认保存并重启 Fail2Ban？" || return 0
+  confirm_yes "确认保存并重启 Fail2Ban？" || return "$(input_exit_status "$?" 0)"
   change_begin "Fail2Ban SSH 防护：失败 $maxretry 次封禁 $bantime" fail2ban
   change_track "$F2B_JAIL" || return 1
   install -d -m 755 "$(dirname "$F2B_JAIL")"
@@ -124,18 +124,22 @@ manage() {
   fail2ban-client status sshd 2>/dev/null | sed 's/^/  /'
   [[ -f $F2B_JAIL ]] && echo "  配置：$F2B_JAIL（失败 $(jail_get maxretry) 次 / $(jail_get findtime) 内，封禁 $(jail_get bantime)）"
   echo
-  local ip
+  local ip prompt="输入要解封的 IP（回车返回）: "
+  [[ ${VH_MENU_MODE:-0} != 1 ]] || prompt="输入要解封的 IP（输入 0 返回管理台）: "
   while :; do
-    read -r -p "输入要解封的 IP（回车返回）: " ip || return 0
-    [[ -n $ip ]] || return 0
-    valid_ips "$ip" single && break
-    log_err "IP 格式无效，请重新输入"
+    read_user_input "$prompt" ip || return "$(input_exit_status "$?" 0)"
+    [[ -n $ip || ${VH_MENU_MODE:-0} == 1 ]] || return 0
+    if ! valid_ips "$ip" single; then
+      log_err "IP 格式无效，请重新输入"
+      continue
+    fi
+    if fail2ban-client set sshd unbanip "$ip" >/dev/null 2>&1; then
+      log_ok "已解封 $ip"
+    else
+      log_warn "$ip 不在 sshd 封禁列表中"
+    fi
+    [[ ${VH_MENU_MODE:-0} == 1 ]] || return 0
   done
-  if fail2ban-client set sshd unbanip "$ip" >/dev/null 2>&1; then
-    log_ok "已解封 $ip"
-  else
-    log_warn "$ip 不在 sshd 封禁列表中"
-  fi
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

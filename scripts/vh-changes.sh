@@ -72,10 +72,11 @@ parse_indexes() {
 }
 
 do_rollback() {
-  local n id newer=0 i
+  local n id newer=0 i prompt='输入要回滚的序号（回车返回）: '
+  [[ ${VH_MENU_MODE:-0} != 1 ]] || prompt='输入要回滚的序号（0 返回管理台）: '
   while :; do
-    read -r -p "输入要回滚的序号（回车返回）: " n || return 0
-    [[ -n $n ]] || return 0
+    read_user_input "$prompt" n || return "$(input_exit_status "$?" 0)"
+    if [[ -z $n && ${VH_MENU_MODE:-0} != 1 ]]; then return 0; fi
     if [[ $n =~ ^[0-9]{1,9}$ ]] && ((10#$n >= 1 && 10#$n <= ${#CHG_LIST[@]})); then
       n=$((10#$n))
       break
@@ -104,7 +105,7 @@ do_rollback() {
   if [[ " $(change_meta "$id" HOOKS) " == *" vw "* || " $(change_meta "$id" HOOKS) " == *" vw-permissions "* ]]; then
     prompt+=" $(vw_backup_reminder)"
   fi
-  confirm_yes "$prompt" || return 0
+  confirm_yes "$prompt" || return "$(input_exit_status "$?" 0)"
   change_rollback "$id"
 }
 
@@ -118,7 +119,7 @@ delete_ids() { # delete_ids 描述 ID...：确认后删除，返回删除条数
   done
   echo "将删除 $# 条记录（$desc）。"
   ((keep)) && log_warn "其中 $keep 条是已生效、已确认或回滚失败的变更；删除后无法再回滚或重试（当前修改保留）。"
-  confirm_yes "确认删除？" || return 0
+  confirm_yes "确认删除？" || return "$(input_exit_status "$?" 0)"
   for id in "$@"; do
     if change_delete "$id"; then ok=$((ok + 1)); else skip=$((skip + 1)); fi
   done
@@ -128,18 +129,21 @@ delete_ids() { # delete_ids 描述 ID...：确认后删除，返回删除条数
 }
 
 delete_menu() {
+  if [[ ${VH_MENU_MODE:-0} == 1 ]]; then
+    show_list 30 || true
+  fi
   echo
   echo "  [1] 删除指定记录（序号，可多个或范围，如 3 5 8-12）"
   echo "  [2] 删除所有「已回滚」的记录"
   echo "  [3] 只保留最近 N 条"
   echo "  [0] 返回"
   local c ids=() i idx n parsed
-  c=$(read_choice "请选择：" '0 1 2 3') || return 0
+  c=$(read_choice "请选择：" '0 1 2 3') || return "$(input_exit_status "$?" 0)"
   case $c in
     1)
       while :; do
-        read -r -p "输入序号: " n || return 0
-        [[ -n $n ]] || return 0
+        read_user_input "输入序号（0 返回管理台）: " n || return "$(input_exit_status "$?" 0)"
+        if [[ -z $n && ${VH_MENU_MODE:-0} != 1 ]]; then return 0; fi
         if parsed=$(parse_indexes "$n") && [[ -n $parsed ]]; then break; fi
         log_err "序号格式无效或超出范围，请按示例输入（如 3 5 8-12）"
       done
@@ -156,7 +160,7 @@ delete_menu() {
       delete_ids "已回滚" "${ids[@]}"
       ;;
     3)
-      n=$(read_default_validated "保留最近几条" 10 valid_keep_count '请输入 0-999999999 之间的整数') || return 0
+      n=$(read_default_validated "保留最近几条" 10 valid_keep_count '请输入 0-999999999 之间的整数（管理台中输入 0 返回）') || return "$(input_exit_status "$?" 0)"
       n=$((10#$n))
       for ((i = n; i < ${#CHG_LIST[@]}; i++)); do ids+=("${CHG_LIST[$i]}"); done
       delete_ids "最近 $n 条以外" "${ids[@]}"
@@ -168,17 +172,21 @@ delete_menu() {
 valid_keep_count() { [[ $1 =~ ^[0-9]{1,9}$ ]]; }
 
 menu() {
+  local c rc
   while true; do
     title 变更记录与回滚
-    show_list 30 || return 0
+    show_list 30 || { [[ ${VH_MENU_MODE:-0} == 1 ]] || return 0; }
     echo
     echo "  [1] 回滚一条变更   [2] 删除记录   [0] 返回"
-    local c
-    c=$(read_choice "请选择：" '0 1 2') || return 0
+    c=$(read_choice "请选择：" '0 1 2') || return "$(input_exit_status "$?" 0)"
+    rc=0
     case $c in
-      1) do_rollback ;;
-      2) delete_menu ;;
+      1) do_rollback || rc=$? ;;
+      2) menu_loop delete_menu || rc=$? ;;
       0) return 0 ;;
+    esac
+    case $rc in
+      90|91) return "$rc" ;;
     esac
   done
 }

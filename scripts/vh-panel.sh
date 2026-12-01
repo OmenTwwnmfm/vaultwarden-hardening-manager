@@ -70,8 +70,10 @@ change_port() {
   [[ -n $cur ]] || { log_err "无法读取当前面板端口（1pctl user-info）"; return 1; }
   echo "当前端口：$cur"
   while :; do
-    read -r -p "新端口（1024-65535，回车取消）: " new || return 0
-    [[ -n $new ]] || return 0
+    local prompt="新端口（1024-65535，回车取消）: "
+    [[ ${VH_MENU_MODE:-0} != 1 ]] || prompt="新端口（1024-65535；输入 0 返回管理台）: "
+    read_user_input "$prompt" new || return "$(input_exit_status "$?" 0)"
+    [[ -n $new || ${VH_MENU_MODE:-0} == 1 ]] || return 0
     if [[ ! $new =~ ^[0-9]{1,5}$ ]] || ((10#$new < 1024 || 10#$new > 65535)); then
       log_err "端口需在 1024-65535 之间，请重新输入"
       continue
@@ -81,10 +83,10 @@ change_port() {
     break
   done
   [[ $new == "$cur" ]] && { log_info "端口未变化"; return 0; }
-  wait_port_allowed "$new" || { log_info "已取消"; return 0; }
+  wait_port_allowed "$new" || return "$(input_exit_status "$?" 0)"
   echo
   echo "修改后面板会自动重启，访问地址变为：${url/:$cur/:$new}"
-  confirm_yes "确认把面板端口从 $cur 改为 $new？" || return 0
+  confirm_yes "确认把面板端口从 $cur 改为 $new？" || return "$(input_exit_status "$?" 0)"
   change_begin "1Panel 面板端口 $cur → $new" panel
   printf 'PORT="%s"\n' "$cur" >"$CHG_DIR/panel.prev"
   if ! panel_set_port "$new"; then
@@ -107,20 +109,20 @@ change_account() {
   echo "  [2] 修改密码"
   echo "  [0] 返回"
   local c
-  c=$(read_choice "请选择：" '0 1 2') || return 0
+  c=$(read_choice "请选择：" '0 1 2') || return "$(input_exit_status "$?" 0)"
   case $c in
     1)
-      confirm_yes "修改面板用户名？此操作无法回滚，接下来由 1pctl 直接提示输入" || return 0
+      confirm_yes "修改面板用户名？此操作无法回滚，接下来由 1pctl 直接提示输入" || return "$(input_exit_status "$?" 0)"
       1pctl update username || { log_err "修改失败"; return 1; }
       log_info "已修改面板用户名"
       ;;
     2)
       local g
-      g=$(read_default_choice "需要 vhm 生成一个 20 位随机密码供你粘贴吗？[Y/n] " y 'y Y n N') || return 0
+      g=$(read_default_choice "需要 vhm 生成一个 20 位随机密码供你粘贴吗？[Y/n] " y 'y Y n N') || return "$(input_exit_status "$?" 0)"
       if [[ ${g,,} != n ]]; then
         printf '\n%s建议密码（只显示这一次，请先保存到密码管理器）：%s\n\n    %s\n\n' "$C_Y" "$C_0" "$(gen_password)"
       fi
-      confirm_yes "修改面板密码？此操作无法回滚，接下来由 1pctl 提示输入两次（输入时不显示）" || return 0
+      confirm_yes "修改面板密码？此操作无法回滚，接下来由 1pctl 提示输入两次（输入时不显示）" || return "$(input_exit_status "$?" 0)"
       1pctl update password || { log_err "修改失败"; return 1; }
       log_info "已修改面板密码"
       ;;
@@ -136,7 +138,7 @@ change_listen() {
   echo "当前：$cur（ipv6 表示监听 [::]，同时接受 IPv4 与 IPv6 连接）"
   echo "  [1] 只监听 IPv4   [2] 监听 IPv6（同时接受 IPv4）   [0] 返回"
   local c
-  c=$(read_choice "请选择：" '0 1 2') || return 0
+  c=$(read_choice "请选择：" '0 1 2') || return "$(input_exit_status "$?" 0)"
   case $c in
     1) want=ipv4 ;;
     2) want=ipv6 ;;
@@ -146,7 +148,7 @@ change_listen() {
   if [[ $cur != ipv4 && $cur != ipv6 ]]; then
     log_warn "当前监听模式为 $cur（具体地址或未知），变更记录无法保存该值：日后回滚只能恢复端口，不能自动恢复监听方式"
   fi
-  confirm_yes "把面板切换为监听 $want？面板会重启" || return 0
+  confirm_yes "把面板切换为监听 $want？面板会重启" || return "$(input_exit_status "$?" 0)"
   change_begin "1Panel 面板监听 $cur → $want" panel
   [[ $cur == ipv4 || $cur == ipv6 ]] && printf 'LISTEN="%s"\n' "$cur" >"$CHG_DIR/panel.prev"
   if ! panel_listen "$want" || ! panel_wait_port "${port:-0}"; then
@@ -168,7 +170,7 @@ service_menu() {
   echo
   echo "  [1] 启动   [2] 停止   [3] 重启   [0] 返回"
   local c act
-  c=$(read_choice "请选择：" '0 1 2 3') || return 0
+  c=$(read_choice "请选择：" '0 1 2 3') || return "$(input_exit_status "$?" 0)"
   case $c in
     1) act=start ;;
     2) act=stop ;;
@@ -176,7 +178,7 @@ service_menu() {
     *) return 0 ;;
   esac
   [[ $act == stop ]] && log_warn "停止后 1Panel 面板、计划任务和应用商店管理都不可用；已运行的网站和容器不受影响"
-  confirm_yes "确认 $act 1Panel（${units[*]}）？" || return 0
+  confirm_yes "确认 $act 1Panel（${units[*]}）？" || return "$(input_exit_status "$?" 0)"
   if [[ $act == stop ]]; then
     # 先停 agent 再停 core，启动顺序相反
     for ((u = ${#units[@]} - 1; u >= 0; u--)); do systemctl stop "${units[$u]}" || return 1; done
@@ -219,14 +221,13 @@ reset_menu() {
     printf '  [%d] %-9s %s\n' "$i" "$it" "$(reset_desc "$it")"
   done
   echo "  [0] 返回"
-  local c ans
-  c=$(read_choice "请选择：" "$choices") || return 0
+  local c
+  c=$(read_choice "请选择：" "$choices") || return "$(input_exit_status "$?" 0)"
   [[ $c != 0 ]] || return 0
   it=${items[$((c - 1))]}
   echo
   echo "将执行：1pctl reset $it —— $(reset_desc "$it")"
-  read -r -p "请输入「$it」确认（其他输入均取消）: " ans || return 0
-  [[ $ans == "$it" ]] || { log_info "已取消"; return 0; }
+  confirm_exact "请输入「$it」确认" "$it" || return "$(input_exit_status "$?" 0)"
   timeout 60 1pctl reset "$it" || { log_err "重置失败"; return 1; }
   log_ok "已执行 1pctl reset $it"
   _log_file WARN "1Panel 应急重置：$it"
@@ -236,10 +237,10 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   case ${1:-status} in
     status) need_root; show_status ;;
     port) need_root; with_lock change_port ;;
-    account) need_root; with_lock change_account ;;
-    listen) need_root; with_lock change_listen ;;
-    service) need_root; with_lock service_menu ;;
-    reset) need_root; with_lock reset_menu ;;
+    account) need_root; with_lock menu_loop change_account ;;
+    listen) need_root; with_lock menu_loop change_listen ;;
+    service) need_root; with_lock menu_loop service_menu ;;
+    reset) need_root; with_lock menu_loop reset_menu ;;
     *) die "未知参数：$1" ;;
   esac
 fi
