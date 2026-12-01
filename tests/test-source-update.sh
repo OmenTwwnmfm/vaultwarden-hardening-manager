@@ -157,7 +157,7 @@ echo 'AUTO_UPDATE="off"' >"$VH_CONF"
 output=$(auto_update_source </dev/null 2>&1)
 [[ -z $output && $(git -C "$T/M" rev-parse origin/main) == "$installed" ]] || { echo "FAIL off 启动时检查了更新"; fail=1; }
 check_unchanged 'off 启动'
-output=$(update_source <<<no 2>&1)
+output=$(run_manager_action update_source <<<no 2>&1)
 check_preview "$output" '[27]'
 check_unchanged '[27] 输入 no'
 

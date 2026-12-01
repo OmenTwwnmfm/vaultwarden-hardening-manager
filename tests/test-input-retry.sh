@@ -39,4 +39,16 @@ bad
 EOF
 [[ $value == 443 ]] || fail 'read_validated did not set the caller variable'
 
+# read_default must preserve menu navigation and EOF statuses for its caller.
+VH_MENU_MODE=1
+status=0
+read_default 'Value' fallback <<'EOF' || status=$?
+0
+EOF
+[[ $status == "$VH_EXIT_MENU" ]] || fail 'read_default swallowed the menu return status'
+status=0
+read_default 'Value' fallback </dev/null || status=$?
+[[ $status == "$VH_EXIT_INPUT_EOF" ]] || fail 'read_default did not preserve EOF status'
+unset VH_MENU_MODE
+
 echo 'PASS input-retry'

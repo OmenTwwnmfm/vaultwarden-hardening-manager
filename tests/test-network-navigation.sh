@@ -17,7 +17,11 @@ expect_status() {
 
 # shellcheck source=scripts/vh-panel.sh
 source scripts/vh-panel.sh
+# The sourced menu handlers reach these stubs through expect_status; ShellCheck
+# does not follow the dynamically selected handler.
+# shellcheck disable=SC2317,SC2329
 port_allowed() { printf 'check\n' >>"$T/port-checks"; return 1; }
+# shellcheck disable=SC2317,SC2329
 fw_label() { echo fixture; }
 expect_status "$VH_EXIT_MENU" wait_port_allowed 2200 <<'EOF'
 q
@@ -26,6 +30,7 @@ typo
 EOF
 [[ $(wc -l <"$T/port-checks") == 1 ]] || fail 'invalid firewall acknowledgment left its input step'
 expect_status "$VH_EXIT_INPUT_EOF" wait_port_allowed 2200 </dev/null
+# shellcheck disable=SC2317,SC2329
 port_allowed() { return 2; }
 expect_status "$VH_EXIT_MENU" wait_port_allowed 2200 <<'EOF'
 no
@@ -33,9 +38,12 @@ no
 EOF
 
 need_panel() { :; }
+# shellcheck disable=SC2317,SC2329
 panel_url() { echo https://127.0.0.1:10086; }
+# shellcheck disable=SC2317,SC2329
 panel_port_of() { echo 10086; }
 ss() { return 0; }
+# shellcheck disable=SC2317,SC2329
 wait_port_allowed() { printf '%s\n' "$1" >"$T/panel-port"; }
 expect_status "$VH_EXIT_MENU" change_port <<'EOF'
 
@@ -52,6 +60,7 @@ expect_status "$VH_EXIT_MENU" change_port <<'EOF'
 EOF
 expect_status "$VH_EXIT_INPUT_EOF" change_port </dev/null
 
+# shellcheck disable=SC2317,SC2329
 reset_available() { echo 'entrance ips'; }
 timeout() { printf '%s\n' "$*" >>"$T/reset-runs"; }
 expect_status "$VH_EXIT_MENU" menu_loop reset_menu <<'EOF'
@@ -64,11 +73,12 @@ EOF
 [[ $(<"$T/reset-runs") == '60 1pctl reset ips' ]] || fail 'panel reset did not require and retain exact confirmation'
 [[ $(grep -c '========== 1Panel 应急重置' "$T/output") == 2 ]] || fail 'panel reset returned after an action'
 
+# shellcheck disable=SC2317,SC2329
 panel_units() { echo 1panel.service; }
 systemctl() {
   if [[ $1 == is-active ]]; then echo active; else printf '%s\n' "$*" >>"$T/service-runs"; fi
 }
-expect_status "$VH_EXIT_MENU" menu_loop service_menu <<'EOF'
+expect_status "$VH_EXIT_MENU" service_menu <<'EOF'
 bad
 3
 no
@@ -82,6 +92,7 @@ EOF
 # shellcheck source=scripts/vh-fail2ban.sh
 source scripts/vh-fail2ban.sh
 printf '[sshd]\nmaxretry = 5\n' >"$F2B_JAIL"
+# shellcheck disable=SC2317,SC2329
 sshd_get() { echo 22; }
 fail2ban-client() {
   [[ ${1:-} != set ]] || printf '%s\n' "$4" >>"$T/unbanned"
@@ -112,9 +123,12 @@ expect_status "$VH_EXIT_INPUT_EOF" manage </dev/null
 
 # shellcheck source=scripts/vh-firewall.sh
 source scripts/vh-firewall.sh
+# shellcheck disable=SC2317,SC2329
 backend() { echo iptables; }
 show_rules() { :; }
+# shellcheck disable=SC2317,SC2329
 change_begin() { CHG_DIR=$T; CHG_ID=fixture; }
+# shellcheck disable=SC2317,SC2329
 change_status() { :; }
 ipt_add() { printf '%s\n' "$*" >>"$T/rule-adds"; }
 expect_status "$VH_EXIT_MENU" menu <<'EOF'

@@ -162,10 +162,15 @@ change_listen() {
 
 service_menu() {
   need_panel
-  title "1Panel 服务"
-  local units u
+  local units=()
   mapfile -t units < <(panel_units)
   ((${#units[@]})) || { log_err "未找到 1Panel 的 systemd 服务"; return 1; }
+  menu_loop service_menu_step "${units[@]}"
+}
+
+service_menu_step() {
+  title "1Panel 服务"
+  local units=("$@") u
   for u in "${units[@]}"; do printf '  %-16s %s\n' "$u" "$(systemctl is-active "$u" 2>/dev/null)"; done
   echo
   echo "  [1] 启动   [2] 停止   [3] 重启   [0] 返回"
@@ -239,7 +244,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     port) need_root; with_lock change_port ;;
     account) need_root; with_lock menu_loop change_account ;;
     listen) need_root; with_lock menu_loop change_listen ;;
-    service) need_root; with_lock menu_loop service_menu ;;
+    service) need_root; with_lock service_menu ;;
     reset) need_root; with_lock menu_loop reset_menu ;;
     *) die "未知参数：$1" ;;
   esac

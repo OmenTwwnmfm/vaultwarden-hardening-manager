@@ -5,9 +5,8 @@ VH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # shellcheck source=scripts/vh-common.sh
 source "$VH_DIR/vh-common.sh"
 
-run() {
-  local rc=0
-  VH_MENU_MODE=1 bash "$VH_DIR/$1" "${@:2}" || rc=$?
+finish_menu_action() {
+  local rc=$1
   case $rc in
     "$VH_EXIT_MENU") return 0 ;;
     "$VH_EXIT_INPUT_EOF") exit 0 ;;
@@ -19,6 +18,18 @@ run() {
     [[ $pause_rc == "$VH_EXIT_INPUT_EOF" ]] && exit 0
     return "$pause_rc"
   }
+}
+
+run() {
+  local rc=0
+  VH_MENU_MODE=1 bash "$VH_DIR/$1" "${@:2}" || rc=$?
+  finish_menu_action "$rc"
+}
+
+run_manager_action() {
+  local rc=0
+  "$@" || rc=$?
+  finish_menu_action "$rc"
 }
 
 first_setup_apply() {
@@ -56,12 +67,10 @@ first_setup_apply() {
 }
 
 first_setup() {
-  if confirm_yes "初始化 $VH_STATE 并写入 $VH_CONF？"; then
-    local rc=0
-    (with_lock first_setup_apply) || rc=$?
-    ((rc != VH_EXIT_LOCKED)) || log_warn "首次配置未执行（退出码 $rc）"
-  fi
-  pause || return $?
+  local rc=0
+  confirm_yes "初始化 $VH_STATE 并写入 $VH_CONF？" || return $?
+  (with_lock first_setup_apply) || rc=$?
+  ((rc != VH_EXIT_LOCKED)) || log_warn "首次配置未执行（退出码 $rc）"
 }
 
 restart_menu() {
@@ -76,7 +85,7 @@ offer_update() {
   echo
   echo "发现更新：当前 $(source_commit_label "$UPD_BEFORE") → $target_label"
   source_show_pending || return 1
-  VH_ASSUME_YES=0 confirm_yes '更新到上述版本？更新后菜单会重新加载' || return 1
+  VH_ASSUME_YES=0 confirm_yes '更新到上述版本？更新后菜单会重新加载' || return $?
   source_apply || rc=$?
   ((rc == VH_SOURCE_UPDATED)) || return 1
   log_ok "已更新到 $target_label，重新进入菜单"
@@ -86,12 +95,17 @@ update_source() { # 菜单 [27]
   local rc=0
   log_info "正在检查 GitHub 更新……"
   source_check || rc=$?
-  if ((rc == VH_SOURCE_AVAILABLE)) && offer_update; then
-    pause || return $?
-    restart_menu
+  if ((rc == VH_SOURCE_AVAILABLE)); then
+    offer_update || return $?
+    rc=0
+    pause || rc=$?
+    case $rc in
+      0 | "$VH_EXIT_MENU") restart_menu ;;
+      *) return "$rc" ;;
+    esac
+    return
   fi
   ((rc == 0)) && log_ok "已是最新版本（v$VH_VERSION）"
-  pause || return $?
 }
 
 auto_update_source() { # 每次启动菜单时按 AUTO_UPDATE 检查一次
@@ -105,10 +119,13 @@ auto_update_source() { # 每次启动菜单时按 AUTO_UPDATE 检查一次
     ((rc == 0)) || sleep 2
     return 0
   fi
-  if offer_update; then
-    sleep 2
-    restart_menu
-  fi
+  rc=0
+  offer_update || rc=$?
+  case $rc in
+    0) sleep 2; restart_menu ;;
+    "$VH_EXIT_MENU") return 0 ;;
+    "$VH_EXIT_INPUT_EOF") exit 0 ;;
+  esac
   log_info "本次未更新；可随时在 [27] 检查更新，或在 $VH_CONF 中设置 AUTO_UPDATE=off 关闭启动检查"
   sleep 2
 }
@@ -264,7 +281,7 @@ while true; do
   fi
   case "$c" in
     0 | 00) exit 0 ;;
-    01 | 1) first_setup ;;
+    01 | 1) run_manager_action first_setup ;;
     02 | 2) run vh-checkup.sh interactive ;;
     03 | 3) run vh-ssh.sh status ;;
     04 | 4) run vh-ssh.sh keys ;;
@@ -290,7 +307,7 @@ while true; do
     24) run vh-system.sh sysctl ;;
     25) run vh-changes.sh menu ;;
     26) run vh-diagnose.sh ;;
-    27) update_source ;;
+    27) run_manager_action update_source ;;
     *) log_warn "无效选项：$c"; sleep 1 ;;
   esac
 done

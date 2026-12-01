@@ -10,7 +10,7 @@
 ![Panel](https://img.shields.io/badge/panel-1Panel-1677ff)
 ![SSH](https://img.shields.io/badge/ssh-password%20%7C%20key%20%7C%20TOTP-16a34a)
 ![Protection](https://img.shields.io/badge/protection-Fail2Ban-dc2626)
-![Version](https://img.shields.io/badge/version-0.6.1-blue)
+![Version](https://img.shields.io/badge/version-0.6.2-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/actions/workflows/ci.yml/badge.svg)
 
@@ -26,7 +26,7 @@
 
 1Panel 继续负责部署、HTTPS 证书和反向代理；`vhm` 负责安全加固和 Vaultwarden 应用设置；兄弟项目 [vaultwarden-backup-manager](https://github.com/OmenTwwnmfm/vaultwarden-backup-manager)（`vbm`）负责备份与恢复。修改 Vaultwarden 前，`vhm` 只会提醒你前往 `vbm` 手动备份，不会自动调用备份任务。
 
-**当前版本：[`v0.6.1`](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/releases/tag/v0.6.1)。** 启动和 `[27]` 检查源码更新时，先显示当前版本、目标版本和更新内容，输入 `yes` 才更新。历次变更见[更新日志](CHANGELOG.md)。
+**当前版本：[`v0.6.2`](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/releases/tag/v0.6.2)。** 启动和 `[27]` 检查源码更新时，先显示当前版本、目标版本和更新内容；输入 `yes` 才更新，输入 `0` 取消。历次变更见[更新日志](CHANGELOG.md)。
 
 ## 快速开始
 
@@ -76,7 +76,7 @@ sudo bash ./run.sh
 
 ## 操作确认输入
 
-填写端口、IP、时间或菜单选项等字段时，格式错误会提示并重新询问该字段，保留前面填好的值。需要确认的操作会先显示改动内容，输入 `yes`（不区分大小写）才继续；其他输入仍会取消，或在防锁死确认阶段回滚。查看体检报告、状态和登录记录不需要确认。
+填写端口、IP、时间或菜单选项等字段时，格式错误会提示并重新询问该字段，保留前面填好的值。需要确认的操作会先显示改动内容；通常输入 `yes`（不区分大小写）继续，输入 `0` 返回管理台，填错可重输。防锁死确认期间若退出或超时，仍按向导说明回滚。查看体检报告、状态和登录记录不需要确认。
 
 ## 功能特点
 

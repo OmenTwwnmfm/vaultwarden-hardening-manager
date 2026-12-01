@@ -110,6 +110,7 @@ read_user_input() { # read_user_input 提示 输出变量 [silent]
   local _vh_input='' _vh_prompt=$1 _vh_output=$2 _vh_silent=${3:-}
   local -a _vh_read_opts=(-r)
   [[ $_vh_silent != silent ]] || _vh_read_opts+=(-s)
+  # shellcheck disable=SC2162 # -r is always first in _vh_read_opts; -s is optional.
   if ! read "${_vh_read_opts[@]}" -p "$_vh_prompt" _vh_input; then
     [[ $_vh_silent != silent || ! -t 0 ]] || echo >&2
     [[ ${VH_MENU_MODE:-0} != 1 ]] || return "$VH_EXIT_INPUT_EOF"
@@ -147,10 +148,13 @@ menu_loop() { # 只包装读取菜单选项的函数；一次性修改操作不�
 }
 
 read_default() { # read_default 提示 默认值
-  local value=''
-  read_user_input "$1 [$2]: " value || {
-    [[ ${VH_MENU_MODE:-0} != 1 ]] || return $?
-  }
+  local value='' rc
+  if read_user_input "$1 [$2]: " value; then
+    :
+  else
+    rc=$?
+    [[ ${VH_MENU_MODE:-0} != 1 ]] || return "$rc"
+  fi
   printf '%s' "${value:-$2}"
 }
 

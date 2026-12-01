@@ -364,7 +364,7 @@ auth_log() { # auth_log 天数：输出 sshd 日志行
 
 show_logins() {
   local days log
-  days=$(read_default_validated "统计最近多少天（1–365）" 7 valid_login_days '请输入 1–365 之间的天数') || return 0
+  days=$(read_default_validated "统计最近多少天（1–365）" 7 valid_login_days '请输入 1–365 之间的天数') || return "$(_ssh_input_status "$?" 0)"
   days=$((10#$days))
   log=$(auth_log "$days") || log=""
   title "最近 $days 天成功登录（最多 15 条）"

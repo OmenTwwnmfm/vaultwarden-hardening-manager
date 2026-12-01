@@ -17,18 +17,19 @@ run_flow() {
   [[ $rc == "$expected" ]] || fail "预期退出码 $expected，实际为 $rc：$*"
 }
 need_instance() { VW_CONTAINER=fixture; VW_DATA_DIR="$T/data"; }
-vw_eff() { printf '%s\n' "${3:-}"; }
 # These stubs replace sourced helpers invoked indirectly by the menu functions;
 # ShellCheck cannot see those call sites.
-# shellcheck disable=SC2329
+# shellcheck disable=SC2317,SC2329
+vw_eff() { printf '%s\n' "${3:-}"; }
+# shellcheck disable=SC2317,SC2329
 vw_src() { echo config.json; }
-# shellcheck disable=SC2329
+# shellcheck disable=SC2317,SC2329
 vw_admin_state() { echo off; }
-# shellcheck disable=SC2329
+# shellcheck disable=SC2317,SC2329
 vw_apply() { printf '%s\n' "$1" >>"$T/applied"; }
-# shellcheck disable=SC2329
+# shellcheck disable=SC2317,SC2329
 vw_domain_set() { printf '%s\n' "$1" >>"$T/domain"; }
-# shellcheck disable=SC2329
+# shellcheck disable=SC2317,SC2329
 vw_domain_reset() { echo reset >>"$T/domain"; }
 
 # Invalid choices, blank input, and declined confirmation stay in their own
