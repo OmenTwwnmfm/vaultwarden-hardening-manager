@@ -158,8 +158,9 @@ hold_vbm_lock || { echo 'FAIL 无法建立手动回滚锁测试夹具'; exit 1; 
 change_rollback "$CHG_ID" >/dev/null || fail 'vbm 锁被占用时手动回滚失败'
 [[ $(<"$VBM_LOCK") == vbm-lock-sentinel ]] || fail '手动回滚覆盖或截断了 vbm 锁文件'
 release_vbm_lock
-[[ $(vw_cfg signups_allowed) == true && $(cat "$CHG_DIR/status") == rolled_back ]] ||
-  fail '手动回滚没有恢复配置并记录 rolled_back'
+# change_rollback binds the selected instance locally, so read this fixture explicitly.
+[[ $(VW_DATA_DIR="$manual_data" vw_cfg signups_allowed) == true ]] || fail '手动回滚没有恢复原配置'
+[[ $(cat "$CHG_DIR/status") == rolled_back ]] || fail '手动回滚没有记录 rolled_back'
 [[ $restart_calls == 1 ]] || fail '手动回滚没有恰好重启并检查一次 Vaultwarden'
 assert_no_worker_call '手动回滚'
 
