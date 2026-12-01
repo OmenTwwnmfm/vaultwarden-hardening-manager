@@ -459,7 +459,7 @@ CREATE_DIAGNOSTICS = {
     "password_unconfirmed": "未确认可用密码",
 }
 USER_TYPE_PROMPT = "选择要配置的用户类型: "
-USERNAME_PROMPT = "普通用户名（不存在时可选择创建，回车返回）: "
+USERNAME_PROMPT = "普通用户名（不存在时可选择创建）: "
 CONFIRM_PROMPT = "输入 yes 继续（其他输入均取消）: "
 USER_MENU_PROMPT = "请选择："
 

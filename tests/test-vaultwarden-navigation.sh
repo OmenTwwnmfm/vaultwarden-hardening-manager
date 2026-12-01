@@ -18,10 +18,17 @@ run_flow() {
 }
 need_instance() { VW_CONTAINER=fixture; VW_DATA_DIR="$T/data"; }
 vw_eff() { printf '%s\n' "${3:-}"; }
+# These stubs replace sourced helpers invoked indirectly by the menu functions;
+# ShellCheck cannot see those call sites.
+# shellcheck disable=SC2329
 vw_src() { echo config.json; }
+# shellcheck disable=SC2329
 vw_admin_state() { echo off; }
+# shellcheck disable=SC2329
 vw_apply() { printf '%s\n' "$1" >>"$T/applied"; }
+# shellcheck disable=SC2329
 vw_domain_set() { printf '%s\n' "$1" >>"$T/domain"; }
+# shellcheck disable=SC2329
 vw_domain_reset() { echo reset >>"$T/domain"; }
 
 # Invalid choices, blank input, and declined confirmation stay in their own
