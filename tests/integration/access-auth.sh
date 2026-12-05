@@ -140,7 +140,7 @@ printf 'Port 23222\nAllowUsers vhmkey\n' >"$work/inert-dropin.conf"
 install -m 644 "$work/inert-dropin.conf" "$inert_dropin"
 
 # shellcheck source=scripts/vh-access.sh
-source scripts/vh-access.sh
+source "$work/project/scripts/vh-access.sh"
 access_set_user vhmaccess
 install -d -m 755 "$(dirname "$ACCESS_KEY_FILE")"
 install -d -m 700 "$(dirname "$ACCESS_GA_FILE")"

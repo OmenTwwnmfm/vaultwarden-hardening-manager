@@ -42,14 +42,16 @@ jobs:
               apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update --error-on=any -qq
               apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
                 bash ca-certificates git python3 util-linux procps openssh-client
-              cp -a /source /workspace
+              mkdir -p /workspace/vhm
+              cp -a /source/. /workspace/vhm/
+              chown -R root:root /workspace
               chmod -R go-w /workspace
               if [[ "$TEST_IDENTITY" == ordinary ]]; then
                 useradd -m -s /bin/bash vhmtest
-                chown -R vhmtest:vhmtest /workspace
-                runuser -u vhmtest -- bash -c "cd /workspace && bash tests/check.sh"
+                chown -R vhmtest:vhmtest /workspace/vhm
+                runuser -u vhmtest -- bash -c "cd /workspace/vhm && bash tests/check.sh"
               else
-                cd /workspace
+                cd /workspace/vhm
                 bash tests/check.sh
               fi
             '
@@ -69,12 +71,16 @@ jobs:
           # The root verifier reads the ordinary user's sshd process in the container's PID namespace.
           docker run --rm \
             --cap-add SYS_PTRACE \
-            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace,readonly" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/source,readonly" \
             --mount type=bind,source=/etc/ssl/certs/ca-certificates.crt,target=/run/vhm-ci-ca-certificates.crt,readonly \
-            --workdir /workspace \
             --env TEST_IMAGE="$TEST_IMAGE" \
             --env VHM_ACCESS_INTEGRATION=1 \
             "$TEST_IMAGE" bash -euc '
+              mkdir -p /workspace/vhm
+              cp -a /source/. /workspace/vhm/
+              chown -R root:root /workspace
+              chmod -R go-w /workspace
+              cd /workspace/vhm
               export DEBIAN_FRONTEND=noninteractive
               # Minimal Ubuntu images may lack a CA bundle until ca-certificates is installed.
               apt_opts=(
