@@ -29,7 +29,7 @@ printf '[Service]\nExecStart=/bin/bash /old/place/scripts/vh-changes.sh boot-rol
 : >"$T/systemctl.log"
 vh_units_refresh >/dev/null 2>&1
 grep -Fq "ExecStart=/bin/bash $VH_DIR/vh-fail2ban.sh sync-port" "$F2B_SYNC_SERVICE" || { echo "FAIL Fail2Ban 同步服务路径未更新"; fail=1; }
-grep -Fq "ExecStart=/bin/bash $VH_DIR/vh-changes.sh boot-rollback" "$GUARD_BOOT_UNIT" || { echo "FAIL 开机回滚服务路径未更新"; fail=1; }
+grep -Fq "ExecStart=/bin/bash \"$VH_DIR/vh-changes.sh\" boot-rollback" "$GUARD_BOOT_UNIT" || { echo "FAIL 开机回滚服务路径未更新"; fail=1; }
 grep -Fxq 'OnUnitActiveSec=5min' "$F2B_SYNC_TIMER" || { echo "FAIL 同步定时器间隔未更新"; fail=1; }
 grep -Fxq 'PathModified=/etc/ssh/sshd_config.d' "$F2B_SYNC_PATH" || { echo "FAIL .path 未监视整个 drop-in 目录"; fail=1; }
 grep -q daemon-reload "$T/systemctl.log" || { echo "FAIL 改写后未 daemon-reload"; fail=1; }

@@ -3,6 +3,14 @@
 # 检查本身只读；结束后可选择调用相应管理向导处理发现的问题。
 set -Euo pipefail
 VH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+vh_entry_path="$VH_DIR/vh-common.sh"
+[[ -f $vh_entry_path && ! -L $vh_entry_path ]] || exit 1
+while :; do
+  read -r vh_owner vh_mode < <(stat -c '%u %a' -- "$vh_entry_path")
+  [[ ! -L $vh_entry_path && ( $vh_owner == 0 || ( ${VHM_TEST_MODE:-0} == 1 && $vh_owner == "$EUID" ) ) ]] && (( (8#$vh_mode & 8#022) == 0 )) || exit 1
+  [[ $vh_entry_path != / && ${VHM_TEST_MODE:-0} != 1 ]] || break
+  vh_entry_path=$(dirname -- "$vh_entry_path")
+done
 # shellcheck source=scripts/vh-common.sh
 source "$VH_DIR/vh-common.sh"
 
@@ -74,7 +82,11 @@ check_ports() {
 check_docker() {
   title "Docker 端口暴露"
   command -v docker >/dev/null 2>&1 || { chk ok "Docker" "未安装"; return 0; }
-  local name binds b ip found=0 seen guard=0 level=bad
+  local name binds b ip found=0 seen guard=0 level=bad listing
+  if ! listing=$(vh_docker ps --format '{{.Names}}|{{.Ports}}' 2>/dev/null); then
+    chk warn "Docker" "容器查询失败或超时，无法判断端口暴露" "检查 Docker 服务后重新体检"
+    return 0
+  fi
   ip=$(hostname -I 2>/dev/null | awk '{ print $1 }')
   if docker_guard_on; then
     guard=1 level=warn
@@ -101,7 +113,7 @@ check_docker() {
           "在 1Panel →「已安装应用」→ 参数中取消「端口外部访问」，改为只监听 127.0.0.1，由 OpenResty 反代"
       fi
     done
-  done < <(docker ps --format '{{.Names}}|{{.Ports}}' 2>/dev/null | sed 's/, / /g')
+  done < <(sed 's/, / /g' <<<"$listing")
   ((found)) || chk ok "容器端口" "没有容器把端口发布在所有地址上"
   return 0
 }

@@ -92,15 +92,17 @@ assert_no_worker_call '所有配置修改'
 # vbm's DATA_DIR must not select the vhm instance. A unique Vaultwarden mount
 # is selected from Docker; multiple candidates remain ambiguous even if vbm
 # happens to name one of their data directories.
+# shellcheck disable=SC2329
 docker() {
   if [[ $1 == ps ]]; then
     printf '%s\n' fixture-id
     [[ ${fixture_multiple:-0} == 1 ]] && printf '%s\n' other-id
+    return 0
   elif [[ $1 == inspect ]]; then
     [[ ${2:-} == -f ]] || return 0
     case ${3:-} in
       *'.Mounts'*)
-        if [[ ${4:-} == fixture-id ]]; then printf '%s\n' "$VW_DATA_DIR"; else printf '%s\n' "$OTHER_DATA_DIR"; fi
+        if [[ ${4:-} == fixture-id || ${4:-} == fixture ]]; then printf '%s\n' "$VW_DATA_DIR"; else printf '%s\n' "$OTHER_DATA_DIR"; fi
         ;;
       *'.Config.Image'*) printf 'vaultwarden/server:alpine\n' ;;
       *'.Name'*)
@@ -195,6 +197,7 @@ printf 'VW_DATA_DIR="%s"\nVW_CONTAINER=fixture\n' "$domain_data" >"$VH_CONF"
 # there and let the fixture common source the real project's libraries.
 mkdir -p "$T/domain-cli"
 cp scripts/vh-vaultwarden.sh "$T/domain-cli/vh-vaultwarden.sh"
+chmod 644 "$T/domain-cli/vh-vaultwarden.sh"
 cat >"$T/domain-cli/vh-common.sh" <<'SH'
 VH_DIR="$DOMAIN_TEST_REPO/scripts"
 source "$VH_DIR/vh-common.sh"

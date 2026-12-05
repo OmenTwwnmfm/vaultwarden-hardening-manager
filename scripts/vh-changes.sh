@@ -5,6 +5,20 @@
 # 以及「修改前是否存在」。回滚时把副本原样放回、删除修改前不存在的文件，再重新加载相关服务。
 set -Euo pipefail
 VH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+vh_bootstrap_check() {
+  local path=$1 metadata owner mode
+  [[ -f $path && ! -L $path ]] || return 1
+  while :; do
+    [[ ! -L $path ]] || return 1
+    metadata=$(stat -c '%u %a' -- "$path") || return 1
+    read -r owner mode <<<"$metadata"
+    [[ $owner == 0 || ( ${VHM_TEST_MODE:-0} == 1 && $owner == "$EUID" ) ]] || return 1
+    (( (8#$mode & 8#022) == 0 )) || return 1
+    [[ $path != / && ${VHM_TEST_MODE:-0} != 1 ]] || break
+    path=$(dirname -- "$path")
+  done
+}
+vh_bootstrap_check "$VH_DIR/vh-common.sh" || { echo '错误：公共入口路径不安全' >&2; exit 1; }
 # shellcheck source=scripts/vh-common.sh
 source "$VH_DIR/vh-common.sh"
 

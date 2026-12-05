@@ -26,6 +26,10 @@ check_path_safe() {
   done
 }
 check_path_safe "$REPO_DIR"
+for entry_file in "$REPO_DIR/scripts/vh-launcher.sh" "$REPO_DIR/logrotate-vaultwarden-hardening"; do
+  [[ -f $entry_file && ! -L $entry_file ]] || exit 1
+  check_path_safe "$entry_file"
+done
 
 install -d -m 755 /usr/local/bin
 cat >"$BIN.tmp" <<EOF

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -Euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+export VHM_TEST_MODE=1
+umask 022
 
 for script in run.sh scripts/*.sh scripts/lib/*.sh tests/*.sh tests/integration/*.sh; do
   bash -n "$script" || exit 1

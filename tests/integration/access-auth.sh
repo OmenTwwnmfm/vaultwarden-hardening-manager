@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set +x
 set -Eeuo pipefail
+export VHM_TEST_MODE=1
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 if [[ ${VHM_ACCESS_INTEGRATION:-0} != 1 || ! -f /.dockerenv || $EUID != 0 ]]; then
@@ -49,6 +50,7 @@ install -m 600 scripts/lib/*.sh "$work/project/scripts/lib/"
 test ! -e /usr/local/bin/vhm
 cat >/usr/local/bin/vhm <<EOF
 #!/bin/bash
+export VHM_TEST_MODE=1
 export VH_STATE='$VH_STATE' VH_CHANGES='$VH_CHANGES' VH_LOG=/dev/null
 export VH_LOCK='$VH_LOCK' VH_CONF='$VH_CONF'
 case \${1:-} in

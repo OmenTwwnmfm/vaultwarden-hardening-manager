@@ -2,6 +2,14 @@
 # 按用户配置 SSH；可创建普通账户。三项验证和 sudo 迁移只接受已有管理员。
 set -Euo pipefail
 VH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+vh_entry_path="$VH_DIR/vh-ssh.sh"
+[[ -f $vh_entry_path && ! -L $vh_entry_path ]] || exit 1
+while :; do
+  read -r vh_owner vh_mode < <(stat -c '%u %a' -- "$vh_entry_path")
+  [[ ! -L $vh_entry_path && ( $vh_owner == 0 || ( ${VHM_TEST_MODE:-0} == 1 && $vh_owner == "$EUID" ) ) ]] && (( (8#$vh_mode & 8#022) == 0 )) || exit 1
+  [[ $vh_entry_path != / && ${VHM_TEST_MODE:-0} != 1 ]] || break
+  vh_entry_path=$(dirname -- "$vh_entry_path")
+done
 # shellcheck source=scripts/vh-ssh.sh
 source "$VH_DIR/vh-ssh.sh"
 

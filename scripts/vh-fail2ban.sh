@@ -2,6 +2,14 @@
 # Fail2Ban：安装、SSH 防护配置（写入 jail.d/vhm-sshd.local，不改系统自带文件）、状态、封禁列表、解封
 set -Euo pipefail
 VH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+vh_entry_path="$VH_DIR/vh-common.sh"
+[[ -f $vh_entry_path && ! -L $vh_entry_path ]] || exit 1
+while :; do
+  read -r vh_owner vh_mode < <(stat -c '%u %a' -- "$vh_entry_path")
+  [[ ! -L $vh_entry_path && ( $vh_owner == 0 || ( ${VHM_TEST_MODE:-0} == 1 && $vh_owner == "$EUID" ) ) ]] && (( (8#$vh_mode & 8#022) == 0 )) || exit 1
+  [[ $vh_entry_path != / && ${VHM_TEST_MODE:-0} != 1 ]] || break
+  vh_entry_path=$(dirname -- "$vh_entry_path")
+done
 # shellcheck source=scripts/vh-common.sh
 source "$VH_DIR/vh-common.sh"
 

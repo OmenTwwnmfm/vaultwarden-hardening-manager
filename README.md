@@ -10,7 +10,7 @@
 ![Panel](https://img.shields.io/badge/panel-1Panel-1677ff)
 ![SSH](https://img.shields.io/badge/ssh-password%20%7C%20key%20%7C%20TOTP-16a34a)
 ![Protection](https://img.shields.io/badge/protection-Fail2Ban-dc2626)
-![Version](https://img.shields.io/badge/version-0.6.2-blue)
+![Version](https://img.shields.io/badge/version-0.6.3-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/actions/workflows/ci.yml/badge.svg)
 
@@ -26,7 +26,7 @@
 
 1Panel 继续负责部署、HTTPS 证书和反向代理；`vhm` 负责安全加固和 Vaultwarden 应用设置；兄弟项目 [vaultwarden-backup-manager](https://github.com/OmenTwwnmfm/vaultwarden-backup-manager)（`vbm`）负责备份与恢复。修改 Vaultwarden 前，`vhm` 只会提醒你前往 `vbm` 手动备份，不会自动调用备份任务。
 
-**当前版本：[`v0.6.2`](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/releases/tag/v0.6.2)。** 启动和 `[27]` 检查源码更新时，先显示当前版本、目标版本和更新内容；输入 `yes` 才更新，输入 `0` 取消。历次变更见[更新日志](CHANGELOG.md)。
+**当前版本：[`v0.6.3`](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/releases/tag/v0.6.3)。** 启动和 `[27]` 检查源码更新时，先显示当前版本、目标版本和更新内容；输入 `yes` 才更新，输入 `0` 取消。历次变更见[更新日志](CHANGELOG.md)。
 
 ## 快速开始
 

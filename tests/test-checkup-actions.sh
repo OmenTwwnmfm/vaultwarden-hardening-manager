@@ -22,7 +22,7 @@ VH_VERSION=test
 ROOT_KEYS="$CHECKUP_TEST_DIR/no-keys"
 SYSCTL_PARAMS=(net.ipv4.tcp_syncookies=1)
 need_root() { :; }
-python3() { cat >/dev/null; }
+python3() { if [[ ${1:-} == -c ]]; then command python3 "$@"; else cat >/dev/null; fi; }
 fw_type() { echo none; }
 fw_label() { echo fixture; }
 ss() { :; }

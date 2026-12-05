@@ -12,6 +12,10 @@ path_component_safe() {
 }
 launcher_path_safe() {
   local path=$1
+  if [[ ${VHM_TEST_MODE:-0} == 1 ]]; then
+    path_component_safe "$path"
+    return $?
+  fi
   while true; do
     path_component_safe "$path" || return 1
     [[ "$path" == / ]] && break
@@ -22,12 +26,13 @@ if ! launcher_path_safe "$VH_DIR"; then
   echo "错误：项目目录或其上级目录不安全（须由 root 或当前用户所有，且不可被组/其他用户写入）：$VH_DIR" >&2
   exit 1
 fi
+[[ -f $VH_DIR/vh-common.sh && ! -L $VH_DIR/vh-common.sh ]] && path_component_safe "$VH_DIR/vh-common.sh" || exit 1
 # shellcheck source=scripts/vh-common.sh
 source "$VH_DIR/vh-common.sh"
 
 check_deps() {
   local missing=() c
-  for c in flock sed awk stat python3 ssh-keygen systemctl; do
+  for c in flock sed awk stat python3 ssh-keygen systemctl timeout; do
     command -v "$c" >/dev/null 2>&1 || missing+=("$c")
   done
   [[ -x $SSHD_BIN ]] || missing+=(sshd)

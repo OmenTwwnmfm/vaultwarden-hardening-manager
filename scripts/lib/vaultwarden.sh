@@ -22,14 +22,16 @@ vw_sensitive_paths() {
 detect_instance() {
   local wanted=${1:-}
   local ids=()
-  mapfile -t ids < <(docker ps -a --format '{{.ID}}' 2>/dev/null)
+  local listing
+  listing=$(vh_docker ps -a --format '{{.ID}}' 2>/dev/null) || { log_err '无法列出 Docker 容器（失败或超时）'; return 2; }
+  [[ -z $listing ]] || mapfile -t ids <<<"$listing"
   local cands=() id src name img
   for id in "${ids[@]}"; do
-    src=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$id" 2>/dev/null)
+    src=$(vh_docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$id" 2>/dev/null) || return 2
     [[ -n "$src" ]] || continue
-    img=$(docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null)
+    img=$(vh_docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null) || return 2
     [[ ${img,,} == *vaultwarden* ]] || continue
-    name=$(docker inspect -f '{{.Name}}' "$id")
+    name=$(vh_docker inspect -f '{{.Name}}' "$id") || return 2
     name=${name#/}
     cands+=("$name|$src")
   done
@@ -68,14 +70,14 @@ load_instance() {
   elif [[ ! -d "$VW_DATA_DIR" ]]; then
     log_err "已确认的数据目录 $VW_DATA_DIR 不存在，停止"
     return 2
-  elif [[ -z "$VW_CONTAINER" ]] || ! docker inspect "$VW_CONTAINER" >/dev/null 2>&1; then
+  elif [[ -z "$VW_CONTAINER" ]] || ! vh_docker inspect "$VW_CONTAINER" >/dev/null 2>&1; then
     # 1Panel 重建应用后容器名可能变化：按数据目录重新匹配
     detect_instance "$VW_DATA_DIR" || return $?
   else
     # 已保存的配对也要复检挂载关系：容器名可能被其他应用复用，
     # 若它没有把该目录挂载为 /data，按数据目录重新识别而不是直接信任。
     local mounted
-    mounted=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$VW_CONTAINER" 2>/dev/null)
+    mounted=$(vh_docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$VW_CONTAINER" 2>/dev/null) || return 2
     if [[ "$mounted" != "$VW_DATA_DIR" ]]; then
       log_warn "已保存的容器 $VW_CONTAINER 未把 $VW_DATA_DIR 挂载为 /data，按数据目录重新识别"
       detect_instance "$VW_DATA_DIR" || return $?
@@ -84,7 +86,7 @@ load_instance() {
 }
 
 vw_env() { # 读取容器环境变量（只读）
-  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$VW_CONTAINER" 2>/dev/null |
+  vh_docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$VW_CONTAINER" 2>/dev/null |
     sed -nE "s/^$1=(.*)$/\1/p" | tail -n1
 }
 
@@ -135,12 +137,19 @@ vw_admin_state() {
 }
 
 vw_health_wait() { # 最多等待 120 秒，直到容器 healthy（无健康检查时执行 /healthcheck.sh）
-  local i st
-  for ((i = 0; i < 60; i++)); do
-    st=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$VW_CONTAINER" 2>/dev/null || true)
+  local st deadline=$((SECONDS + 120)) remaining
+  while ((SECONDS < deadline)); do
+    remaining=$((deadline - SECONDS))
+    ((remaining <= 30)) || remaining=30
+    st=$(vh_bounded "$remaining" docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$VW_CONTAINER" 2>/dev/null || true)
     case $st in
       healthy) return 0 ;;
-      running) docker exec "$VW_CONTAINER" /healthcheck.sh >/dev/null 2>&1 && return 0 ;;
+      running)
+        remaining=$((deadline - SECONDS))
+        ((remaining > 0)) || break
+        ((remaining <= 30)) || remaining=30
+        vh_bounded "$remaining" docker exec "$VW_CONTAINER" /healthcheck.sh >/dev/null 2>&1 && return 0
+        ;;
     esac
     sleep 2
   done
@@ -149,7 +158,7 @@ vw_health_wait() { # 最多等待 120 秒，直到容器 healthy（无健康检�
 
 vw_restart_check() {
   log_info "重启容器 $VW_CONTAINER 并等待健康检查……"
-  docker restart "$VW_CONTAINER" >/dev/null || return 1
+  vh_bounded 120 docker restart "$VW_CONTAINER" >/dev/null || return 1
   vw_health_wait
 }
 
@@ -372,7 +381,7 @@ vw_domain_reset() {
 # 容器内新起的 exec 进程的 UID 不一定等于 Vaultwarden 的 UID。
 vw_permissions_runtime_identity() {
   local inspected
-  inspected=$(docker inspect --type container -f '{"pid":{{.State.Pid}},"image":{{json .Config.Image}},"mounts":{{json .Mounts}}}' "$VW_CONTAINER" 2>/dev/null) || {
+  inspected=$(vh_docker inspect --type container -f '{"pid":{{.State.Pid}},"image":{{json .Config.Image}},"mounts":{{json .Mounts}}}' "$VW_CONTAINER" 2>/dev/null) || {
     log_err "无法检查 Vaultwarden 容器及其 /data 挂载"
     return 1
   }

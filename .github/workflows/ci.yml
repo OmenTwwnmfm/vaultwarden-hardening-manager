@@ -9,12 +9,50 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with: { fetch-depth: 0 }
       - name: shellcheck
-        run: shellcheck -x run.sh scripts/*.sh scripts/lib/*.sh tests/*.sh tests/integration/*.sh
+        run: |
+          for script in run.sh scripts/*.sh scripts/lib/*.sh tests/*.sh tests/integration/*.sh; do
+            shellcheck -x "$script"
+          done
       - name: bash syntax and tests
         run: bash tests/check.sh
       - name: gitleaks
         uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
         env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+  regression-matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [debian:12, ubuntu:22.04]
+        identity: [root, ordinary]
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with: { fetch-depth: 0 }
+      - name: Full regression suite
+        env:
+          TEST_IMAGE: ${{ matrix.image }}
+          TEST_IDENTITY: ${{ matrix.identity }}
+        run: |
+          docker run --rm \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/source,readonly" \
+            --env TEST_IDENTITY="$TEST_IDENTITY" \
+            "$TEST_IMAGE" bash -euc '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update --error-on=any -qq
+              apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
+                bash ca-certificates git python3 util-linux procps openssh-client
+              cp -a /source /workspace
+              chmod -R go-w /workspace
+              if [[ "$TEST_IDENTITY" == ordinary ]]; then
+                useradd -m -s /bin/bash vhmtest
+                chown -R vhmtest:vhmtest /workspace
+                runuser -u vhmtest -- bash -c "cd /workspace && bash tests/check.sh"
+              else
+                cd /workspace
+                bash tests/check.sh
+              fi
+            '
   access-auth:
     runs-on: ubuntu-latest
     timeout-minutes: 20

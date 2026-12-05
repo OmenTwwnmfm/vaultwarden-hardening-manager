@@ -47,7 +47,10 @@ change_boot_rollback >/dev/null 2>&1
 change_claim_confirmed "$guarded" && { echo "FAIL 已回滚的变更仍能被确认"; fail=1; }
 
 # 开机回滚服务单元指向当前项目目录
-unit=$(guard_boot_unit_text) && grep -Fxq -- "ExecStart=/bin/bash $VH_DIR/vh-changes.sh boot-rollback" <<<"$unit" || { echo "FAIL 开机回滚服务路径不对"; fail=1; }
+unit=$(guard_boot_unit_text) && grep -Fxq -- "ExecStart=/bin/bash \"$VH_DIR/vh-changes.sh\" boot-rollback" <<<"$unit" || { echo "FAIL 开机回滚服务路径不对"; fail=1; }
+grep -Fxq "Environment=\"VH_STATE=$VH_STATE\"" <<<"$unit" || { echo 'FAIL 开机回滚丢失状态目录'; fail=1; }
+[[ $(guard_unit_value 'VH_STATE=/opt/state$literal%name') == '"VH_STATE=/opt/state$literal%%name"' ]] || { echo 'FAIL systemd 环境变量转义错误'; fail=1; }
+[[ $(guard_unit_value '/opt/repo$literal%name/script.sh' exec) == '"/opt/repo$$literal%%name/script.sh"' ]] || { echo 'FAIL systemd 执行路径转义错误'; fail=1; }
 grep -Eq '^[[:space:]]+boot-rollback\)' scripts/vh-changes.sh || { echo "FAIL vh-changes.sh 不支持 boot-rollback"; fail=1; }
 
 ((fail == 0)) && echo "PASS boot-rollback"

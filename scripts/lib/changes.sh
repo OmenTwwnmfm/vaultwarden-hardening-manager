@@ -84,7 +84,7 @@ change_ids() { # 从新到旧
 change_protected() { # 0=受保护（不能删）
   local id=$1 d="$VH_CHANGES/$1" state
   [[ $(conf_get ACCESS_CHANGE "$ACCESS_STATE" 2>/dev/null) != "$id" ]] || return 0
-  systemctl is-active --quiet "vhm-guard-$id.timer" 2>/dev/null && return 0
+  vh_systemctl is-active --quiet "vhm-guard-$id.timer" 2>/dev/null && return 0
   state=$(cat "$d/status" 2>/dev/null) || state=''
   if [[ -f $d/guard && -f $d/access-kind && $(<"$d/access-kind") == root-ssh ]]; then
     case $state in pending | confirmed | rollback_failed) return 0 ;; esac
@@ -289,6 +289,15 @@ change_boot_rollback() {
 
 # 常驻的开机回滚服务：内容不同才重写，已启用则不重复启用
 GUARD_BOOT_UNIT=${GUARD_BOOT_UNIT:-/etc/systemd/system/vhm-guard-boot.service}
+guard_unit_value() {
+  local value=$1
+  value=${value//\\/\\\\}
+  value=${value//\"/\\\"}
+  value=${value//%/%%}
+  if [[ ${2:-} == exec ]]; then value=${value//\$/\$\$}; fi
+  printf '"%s"' "$value"
+}
+
 guard_boot_unit_text() {
   cat <<EOF
 [Unit]
@@ -296,7 +305,12 @@ Description=Roll back unconfirmed vhm SSH changes after a reboot
 After=network.target ssh.service sshd.service ssh.socket
 [Service]
 Type=oneshot
-ExecStart=/bin/bash $VH_DIR/vh-changes.sh boot-rollback
+ExecStart=/bin/bash $(guard_unit_value "$VH_DIR/vh-changes.sh" exec) boot-rollback
+Environment=$(guard_unit_value "VH_CONF=$VH_CONF")
+Environment=$(guard_unit_value "VH_STATE=$VH_STATE")
+Environment=$(guard_unit_value "VH_LOG=$VH_LOG")
+Environment=$(guard_unit_value "VH_LOCK=$VH_LOCK")
+Environment=$(guard_unit_value "VH_CHANGES=$VH_CHANGES")
 TimeoutStartSec=600
 [Install]
 WantedBy=multi-user.target
@@ -306,8 +320,8 @@ guard_boot_install() {
   local rc=0
   unit_write "$GUARD_BOOT_UNIT" "$(guard_boot_unit_text)" || rc=$?
   ((rc != 2)) || return 1
-  if ((rc == 0)); then systemctl daemon-reload || return 1; fi
-  systemctl is-enabled --quiet "${GUARD_BOOT_UNIT##*/}" 2>/dev/null || systemctl enable --quiet "${GUARD_BOOT_UNIT##*/}"
+  if ((rc == 0)); then vh_systemctl daemon-reload || return 1; fi
+  vh_systemctl is-enabled --quiet "${GUARD_BOOT_UNIT##*/}" 2>/dev/null || vh_systemctl enable --quiet "${GUARD_BOOT_UNIT##*/}"
 }
 
 # SSH 类变更的防锁死保护：到时未确认则由 systemd 定时器自动回滚（当前会话不受影响）；
@@ -319,8 +333,8 @@ guard_start() {
     log_err "无法启用开机回滚服务 ${GUARD_BOOT_UNIT##*/}，未修改 SSH 配置"
   elif ! : >"$CHG_DIR/guard"; then
     log_err "无法标记防锁死记录，未修改 SSH 配置"
-  elif systemd-run --quiet --unit="vhm-guard-$CHG_ID" --on-active="$GUARD_SECONDS" --timer-property=AccuracySec=1s \
-    --property=TimeoutStartSec=infinity \
+  elif vh_bounded 60 systemd-run --quiet --unit="vhm-guard-$CHG_ID" --on-active="$GUARD_SECONDS" --timer-property=AccuracySec=1s \
+    --property=TimeoutStartSec=600 \
     --setenv=VH_CONF="$VH_CONF" --setenv=VH_STATE="$VH_STATE" --setenv=VH_LOG="$VH_LOG" \
     --setenv=VH_LOCK="$VH_LOCK" --setenv=VH_CHANGES="$VH_CHANGES" \
     /bin/bash "$VH_DIR/vh-changes.sh" auto-rollback "$CHG_ID"; then
@@ -331,7 +345,7 @@ guard_start() {
   change_status rolled_back || log_err "无法关闭未应用的变更记录，请在 [25] 检查"
   return 1
 }
-guard_stop() { systemctl stop "vhm-guard-$CHG_ID.timer" >/dev/null 2>&1 || true; }
+guard_stop() { vh_systemctl stop "vhm-guard-$CHG_ID.timer" >/dev/null 2>&1 || true; }
 
 guard_abort() {
   change_rollback "$CHG_ID" || return 1

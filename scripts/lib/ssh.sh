@@ -167,21 +167,21 @@ sshd_get() {
   out=$(sshd_view) || out=""
   awk -v k="$1" '$1 == k { $1 = ""; sub(/^ /, ""); print }' <<<"$out"
 }
-ssh_service() { if systemctl cat ssh.service >/dev/null 2>&1; then echo ssh; else echo sshd; fi; }
-ssh_socket_used() { systemctl is-enabled --quiet ssh.socket 2>/dev/null || systemctl is-active --quiet ssh.socket 2>/dev/null; }
+ssh_service() { if vh_systemctl cat ssh.service >/dev/null 2>&1; then echo ssh; else echo sshd; fi; }
+ssh_socket_used() { vh_systemctl is-enabled --quiet ssh.socket 2>/dev/null || vh_systemctl is-active --quiet ssh.socket 2>/dev/null; }
 
 ssh_reload() {
   local out svc
   out=$(sshd_test) || { log_err "sshd 配置检查未通过：$out"; return 1; }
   svc=$(ssh_service)
   if ssh_socket_used; then
-    systemctl daemon-reload || return 1
-    systemctl restart ssh.socket || return 1
-    systemctl try-restart "$svc" || return 1
-  elif systemctl is-active --quiet "$svc"; then
-    systemctl reload "$svc" || systemctl restart "$svc" || return 1
+    vh_systemctl daemon-reload || return 1
+    vh_systemctl restart ssh.socket || return 1
+    vh_systemctl try-restart "$svc" || return 1
+  elif vh_systemctl is-active --quiet "$svc"; then
+    vh_systemctl reload "$svc" || vh_systemctl restart "$svc" || return 1
   else
-    systemctl start "$svc" || return 1
+    vh_systemctl start "$svc" || return 1
   fi
 }
 

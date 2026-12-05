@@ -20,6 +20,19 @@ title() { printf '\n%s========== %s ==========%s\n' "$C_B" "$*" "$C_0"; }
 
 need_root() { [[ ${EUID:-$(id -u)} -eq 0 ]] || die "需要 root 权限，请使用 sudo vhm"; }
 
+vh_bounded() {
+  local seconds=$1
+  shift
+  if [[ ${VHM_TEST_MODE:-0} == 1 ]] && declare -F "$1" >/dev/null; then
+    "$@"
+  else
+    timeout --kill-after=5 "$seconds" "$@"
+  fi
+}
+
+vh_docker() { vh_bounded 30 docker "$@"; }
+vh_systemctl() { SYSTEMD_PAGER='cat' vh_bounded 60 systemctl "$@"; }
+
 # 各脚本都开启了 pipefail。「命令 | grep -q」中 grep 找到匹配会提前退出，前面的命令若还在输出就会收到
 # SIGPIPE（退出码 141），整条管道被判为失败。需要按输出做判断时，先把输出存进变量再匹配。
 out_match() { # out_match 扩展正则 命令...：命令的标准输出是否匹配
@@ -304,10 +317,28 @@ with_lock_wait() {
 # 2. argon2 哈希
 # 3. 40 位以上的随机串；不以 / 开头，因此绝对路径与 URL 路径不受影响
 redact() {
-  sed -E \
-    -e 's/([A-Za-z0-9_]*(TOKEN|PASSWORD|PASSWD|SECRET|KEY)["]?[[:space:]]*[=:][[:space:]]*["]?)[^"[:space:],}]+/\1***REDACTED***/Ig' \
-    -e 's/\$argon2[a-z]*\$[^[:space:]"]+/***ARGON2***/g' \
-    -e 's#(^|[^A-Za-z0-9+/_-])[A-Za-z0-9+_-][A-Za-z0-9+/_-]{39,}#\1***LONG***#g' <<<"$*"
+  python3 -c '
+import json, re, sys
+text = sys.stdin.read()
+sensitive = re.compile(r"(?:token|password|passwd|secret|key)$", re.I)
+def clean(value):
+    if isinstance(value, dict):
+        return {key: "***REDACTED***" if sensitive.search(key) else clean(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [clean(item) for item in value]
+    return value
+try:
+    value = json.loads(text)
+except (ValueError, TypeError):
+    pass
+else:
+    text = json.dumps(clean(value), ensure_ascii=False)
+text = re.sub(r"(?i)([a-z][a-z0-9+.-]*://)[^/\s]+@", r"\1***REDACTED***@", text)
+text = re.sub(r"(?i)([A-Za-z0-9_]*(?:TOKEN|PASSWORD|PASSWD|SECRET|KEY)[\x22\x27]?\s*[=:]\s*)(?:\x22(?:\\.|[^\x22])*\x22|\x27[^\x27]*\x27|[^\s,}]+)", lambda match: match[1] + chr(34) + "***REDACTED***" + chr(34), text)
+text = re.sub(r"\$argon2[a-z]*\$[^\s\x22]+", "***ARGON2***", text)
+text = re.sub(r"(^|[^A-Za-z0-9+/_-])[A-Za-z0-9+_-][A-Za-z0-9+/_-]{39,}", r"\1***LONG***", text)
+sys.stdout.write(text.rstrip("\n") + "\n")
+' <<<"$*"
 }
 
 # ---------- 键值文件 ----------

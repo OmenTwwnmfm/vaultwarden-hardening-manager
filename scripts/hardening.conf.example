@@ -10,5 +10,5 @@ VW_CONTAINER=""
 # 启动和 [27] 均先展示当前版本、目标版本与更新内容，输入 yes 才更新。
 # 兼容旧值 apply，按 notify 处理。
 # AUTO_UPDATE="notify"
-# 设为 1 时只接受通过 git verify-commit 签名校验的新版本（需要先在 git 中配置信任的公钥）
+# 设为 1 时只接受通过 git verify-commit 签名校验的新版本；需上游签名提交及可信公钥，未签名提交会被拒绝
 # UPDATE_REQUIRE_SIGNED="0"

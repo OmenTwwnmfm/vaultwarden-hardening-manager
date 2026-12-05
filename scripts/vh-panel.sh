@@ -3,6 +3,14 @@
 # 全部通过 1Panel 自带的 1pctl 完成（按 1Panel v2 的子命令实现），vhm 不直接修改 1Panel 数据库。
 set -Euo pipefail
 VH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+vh_entry_path="$VH_DIR/vh-common.sh"
+[[ -f $vh_entry_path && ! -L $vh_entry_path ]] || exit 1
+while :; do
+  read -r vh_owner vh_mode < <(stat -c '%u %a' -- "$vh_entry_path")
+  [[ ! -L $vh_entry_path && ( $vh_owner == 0 || ( ${VHM_TEST_MODE:-0} == 1 && $vh_owner == "$EUID" ) ) ]] && (( (8#$vh_mode & 8#022) == 0 )) || exit 1
+  [[ $vh_entry_path != / && ${VHM_TEST_MODE:-0} != 1 ]] || break
+  vh_entry_path=$(dirname -- "$vh_entry_path")
+done
 # shellcheck source=scripts/vh-common.sh
 source "$VH_DIR/vh-common.sh"
 

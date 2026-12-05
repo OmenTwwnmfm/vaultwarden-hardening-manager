@@ -9,6 +9,7 @@ export VH_STATE="$T/state" VH_LOG=/dev/null
 source scripts/vh-common.sh
 fail=0
 VW_DATA_DIR=$T VW_CONTAINER=none-vhm-test
+# shellcheck disable=SC2329
 docker() { return 1; } # 无容器：环境变量为空
 printf '{"domain": "https://v.example.com", "signups_allowed": true, "sends_allowed": true}\n' >"$T/config.json"
 printf 'signups_allowed\tfalse\nsends_allowed\t__DELETE__\nadmin_token\t""\n' | vw_config_write || { echo "FAIL 写入失败"; fail=1; }

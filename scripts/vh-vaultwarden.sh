@@ -4,6 +4,14 @@
 # 修改流程：提醒手动备份 → 记录原 config.json → 写入 → 重启容器 → 健康检查；失败自动恢复
 set -Euo pipefail
 VH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+vh_entry_path="$VH_DIR/vh-common.sh"
+[[ -f $vh_entry_path && ! -L $vh_entry_path ]] || exit 1
+while :; do
+  read -r vh_owner vh_mode < <(stat -c '%u %a' -- "$vh_entry_path")
+  [[ ! -L $vh_entry_path && ( $vh_owner == 0 || ( ${VHM_TEST_MODE:-0} == 1 && $vh_owner == "$EUID" ) ) ]] && (( (8#$vh_mode & 8#022) == 0 )) || exit 1
+  [[ $vh_entry_path != / && ${VHM_TEST_MODE:-0} != 1 ]] || break
+  vh_entry_path=$(dirname -- "$vh_entry_path")
+done
 # shellcheck source=scripts/vh-common.sh
 source "$VH_DIR/vh-common.sh"
 
@@ -18,15 +26,15 @@ confirm_vw_change() {
 onoff() { [[ $1 == true ]] && echo 开启 || echo 关闭; }
 
 vw_version() {
-  timeout 10 docker exec "$VW_CONTAINER" /vaultwarden --version 2>/dev/null | awk '{ print $NF }' ||
-    docker inspect -f '{{.Config.Image}}' "$VW_CONTAINER" 2>/dev/null
+  vh_bounded 10 docker exec "$VW_CONTAINER" /vaultwarden --version 2>/dev/null | awk '{ print $NF }' ||
+    vh_docker inspect -f '{{.Config.Image}}' "$VW_CONTAINER" 2>/dev/null
 }
 
 show_status() {
   need_instance
   title "Vaultwarden 状态"
   local health
-  health=$(docker inspect -f '{{.State.Status}}{{if .State.Health}} / {{.State.Health.Status}}{{end}}' "$VW_CONTAINER" 2>/dev/null)
+  health=$(vh_docker inspect -f '{{.State.Status}}{{if .State.Health}} / {{.State.Health.Status}}{{end}}' "$VW_CONTAINER" 2>/dev/null)
   printf '  %-16s %s\n' "容器" "$VW_CONTAINER（$health）"
   printf '  %-16s %s\n' "数据目录" "$VW_DATA_DIR"
   printf '  %-16s %s\n' "版本" "$(vw_version)"

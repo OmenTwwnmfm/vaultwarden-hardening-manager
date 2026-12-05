@@ -4,7 +4,7 @@
 
 f2b_reload() {
   command -v fail2ban-client >/dev/null 2>&1 || return 0
-  systemctl restart fail2ban
+  vh_systemctl restart fail2ban
 }
 
 f2b_banned() { fail2ban-client status sshd 2>/dev/null | awk -F: '/Currently banned/ { gsub(/[[:space:]]/, "", $2); print $2 }'; }
