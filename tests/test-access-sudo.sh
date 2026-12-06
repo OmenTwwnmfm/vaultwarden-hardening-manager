@@ -52,6 +52,10 @@ visudo() {
   [[ ${FIXTURE_GRANT_CONFIG_FAIL:-0} != 1 || $3 != "$SUDOERS_MAIN" || ! -f $grant_rule ]]
 }
 change_track() { printf '%s\n' "$1" >>"$T/tracked"; }
+access_single_user() {
+  [[ -n ${FIXTURE_SINGLE_USER:-} ]] || return 1
+  printf '%s\n' "$FIXTURE_SINGLE_USER"
+}
 grant_rule="$SUDOERS_DIR/90-vhm-admin-admin"
 
 reset_fixture() {
@@ -95,6 +99,7 @@ PY
   chmod 600 "$T/private/admin/totp"
   unset FIXTURE_PASSWORD_STATUS FIXTURE_GROUPS FIXTURE_AUTH_METHOD FIXTURE_VISUDO_FAIL FIXTURE_VISUDO_FAIL_AFTER_WRITE
   unset FIXTURE_SUDO_VERSION FIXTURE_SUDO_PRESENT FIXTURE_SUDO_UNKNOWN FIXTURE_SUDO_VERIFY_FAIL FIXTURE_GRANT_SYNTAX_FAIL FIXTURE_GRANT_CONFIG_FAIL
+  unset FIXTURE_SINGLE_USER
 }
 
 expect_refused() {
@@ -238,6 +243,13 @@ assert_no_grant_write() {
 }
 
 reset_grant_fixture
+FIXTURE_SINGLE_USER='admin'
+grant_call <<<yes && { echo 'FAIL 给无 sudo 的唯一 SSH 用户添加了管理员授权'; fail=1; }
+grep -Fq '此用户是无 sudo 的唯一 SSH 入口' "$T/output" || { echo 'FAIL 未说明唯一 SSH 用户的 sudo 授权冲突'; fail=1; }
+assert_no_grant_write '唯一 SSH 用户方案'
+[[ ! -e $T/visudo-calls ]] || { echo 'FAIL 唯一 SSH 用户授权拒绝后继续了 sudo 预检'; fail=1; }
+
+reset_grant_fixture
 FIXTURE_SUDO_VERSION='sudo-rs 0.2.14'
 cp "$PAM_SUDO" "$T/rs-pam-before"
 cp "$PAM_SUDO_I" "$T/rs-pam-i-before"
@@ -294,6 +306,7 @@ for failure in config effective; do
 done
 
 reset_grant_fixture
+FIXTURE_SINGLE_USER=otheruser
 cp "$PAM_SUDO" "$T/grant-pam-before"
 cp "$PAM_SUDO_I" "$T/grant-pam-i-before"
 cp "$SUDOERS_MAIN" "$T/grant-sudoers-before"

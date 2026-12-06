@@ -86,7 +86,7 @@ change_protected() { # 0=受保护（不能删）
   [[ $(conf_get ACCESS_CHANGE "$ACCESS_STATE" 2>/dev/null) != "$id" ]] || return 0
   vh_systemctl is-active --quiet "vhm-guard-$id.timer" 2>/dev/null && return 0
   state=$(cat "$d/status" 2>/dev/null) || state=''
-  if [[ -f $d/guard && -f $d/access-kind && $(<"$d/access-kind") == root-ssh ]]; then
+  if [[ -f $d/guard && -f $d/access-kind && ( $(<"$d/access-kind") == root-ssh || $(<"$d/access-kind") == su ) ]]; then
     case $state in pending | confirmed | rollback_failed) return 0 ;; esac
   fi
   [[ $state == pending && -n $(find "$d" -maxdepth 0 -mmin -60 2>/dev/null) ]] && return 0

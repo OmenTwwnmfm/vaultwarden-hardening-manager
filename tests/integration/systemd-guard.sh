@@ -46,6 +46,13 @@ begin_fixture() {
 assert_value() {
   [[ $(cat "$1") == "$2" ]] || { echo "FAIL $1" >&2; exit 1; }
 }
+assert_service_success() {
+  local service_result
+  service_result=$(vh_systemctl show "$1" -p Result -p ExecMainStatus) || return 1
+  printf '%s\n' "$service_result"
+  grep -Fxq 'Result=success' <<<"$service_result" &&
+    grep -Fxq 'ExecMainStatus=0' <<<"$service_result"
+}
 if [[ $integration_phase == runtime ]]; then
   trap cleanup EXIT
   begin_fixture timeout
@@ -71,6 +78,7 @@ if [[ $integration_phase == runtime ]]; then
   begin_fixture boot
   guard_stop
   vh_systemctl start "${GUARD_BOOT_UNIT##*/}"
+  assert_service_success "${GUARD_BOOT_UNIT##*/}"
   assert_value "$work/boot" original
   assert_value "$CHG_DIR/status" rolled_back
   echo 'PASS real boot service and escaped environment paths'
@@ -92,6 +100,6 @@ else
   assert_value "$VH_CHANGES/$(cat "$work/confirmed-id")/status" confirmed
   echo 'PASS real reboot fixture states'
   echo 'Checking boot rollback service result (command timeout: 60s)'
-  vh_systemctl show "${GUARD_BOOT_UNIT##*/}" -p Result -p ExecMainStatus
+  assert_service_success "${GUARD_BOOT_UNIT##*/}" || { echo 'FAIL boot rollback service result' >&2; exit 1; }
   echo 'PASS real reboot unconfirmed rollback and confirmed retention'
 fi

@@ -66,7 +66,7 @@ case \${1:-} in
   test-create-user)
     exec bash '$work/project/scripts/vh-access.sh' auth-menu
     ;;
-  test-root-switch|test-root-rollback)
+  test-root-switch|test-root-rollback|test-su-switch)
     exec bash '$work/root-switch-fixture.sh' "\$@"
     ;;
 esac
@@ -79,9 +79,10 @@ set -Eeuo pipefail
 work=$(dirname "${BASH_SOURCE[0]}")
 source "$work/project/scripts/vh-access.sh"
 
-# Only systemd is substituted. The menu, deadlines, verification and rollback are real.
+# Systemd and time-sync checks are substituted. The menu, deadlines, verification and rollback are real.
 guard_start() { : >"$CHG_DIR/guard"; }
 guard_stop() { :; }
+time_synced() { return 0; }
 ssh_reload() {
   sshd_test >/dev/null || return 1
   python3 - "$work" <<'PY'
@@ -109,6 +110,10 @@ case $1 in
   test-root-switch)
     GUARD_SECONDS=$2
     with_lock access_auth_menu
+    ;;
+  test-su-switch)
+    GUARD_SECONDS=$2
+    with_lock access_su_setup vhmkey "$3"
     ;;
   test-root-rollback) with_lock change_rollback "$2" ;;
 esac
@@ -274,4 +279,19 @@ stage='profile-rollback'
 change_restore_files "$profile_record"
 restart_sshd
 python3 tests/integration/access-auth.py rollback "$work"
+stage='single-user-allowlist'
+for allow in root '*' 'root vhmlegacy'; do
+  change_begin 'Integration single-user AllowUsers precedence'
+  allowlist_record=$CHG_DIR
+  access_profile_track vhmkey
+  sed -i "1iAllowUsers $allow" "$SSHD_CONFIG"
+  access_profile_apply vhmkey key_password_totp "$ACCESS_KEYS_DIR/vhmkey" "$ACCESS_SECRETS_DIR/vhmkey/totp"
+  access_single_apply vhmkey
+  access_profile_expect vhmkey key_password_totp "$ACCESS_KEYS_DIR/vhmkey"
+  access_single_expect vhmkey
+  change_restore_files "$allowlist_record"
+done
+printf 'PASS access-auth %s\n' "$stage"
+stage='su-switch'
+python3 tests/integration/access-auth.py "$stage" "$work"
 echo 'PASS access-auth integration'

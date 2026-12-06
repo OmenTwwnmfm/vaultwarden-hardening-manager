@@ -498,6 +498,10 @@ access_sudo_verify() { # 只读核对实际受管文件、完整策略与集中�
 
 access_grant_sudo() ( # 已在 with_lock 中；只写此次用户的独立授权文件
   local user=$1 member target candidate phase status
+  if [[ $(access_single_user 2>/dev/null) == "$user" ]]; then
+    log_err '此用户是无 sudo 的唯一 SSH 入口；请先在 [25] 回滚该方案，再授予管理员权限。'
+    return 1
+  fi
   for phase in confirm apply; do
     member=$(_access_sudo_context "$user") || return 1
     status=0

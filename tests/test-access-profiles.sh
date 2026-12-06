@@ -210,6 +210,9 @@ sshd_eff_for() {
   ((fake_context_fail == 0)) || return 1
   printf 'authenticationmethods %s\npasswordauthentication %s\npubkeyauthentication %s\nkbdinteractiveauthentication %s\nusepam %s\npermitemptypasswords no\nauthorizedkeysfile %s\n' \
     "$fake_methods" "$fake_password" "$fake_pubkey" "$fake_kbd" "$fake_usepam" "$fake_key"
+  [[ -z ${fake_allowusers:-} ]] || printf 'allowusers %s\n' "$fake_allowusers"
+  [[ -z ${fake_permitroot:-} ]] || printf 'permitrootlogin %s\n' "$fake_permitroot"
+  return 0
 }
 access_profile_expect alice key_totp "$fake_key" || fail 'valid exact authentication sequence'
 for fake_methods in any publickey 'publickey keyboard-interactive:pam' 'publickey,keyboard-interactive:pam publickey'; do
@@ -218,6 +221,86 @@ done
 fake_methods=publickey,keyboard-interactive:pam fake_context_fail=1
 access_profile_expect alice key_totp "$fake_key" >"$work/output" 2>&1 && fail 'failed user context accepted'
 [[ ! -e $work/global-fallback ]] || fail 'context verification fell back to global display'
+
+fixture single-user
+access_single_user >/dev/null && fail 'single-user gate reported before activation'
+access_single_preflight alice || fail 'single-user preflight before creating profile'
+[[ ! -e $ACCESS_PROFILES_STATE ]] || fail 'single-user preflight wrote configuration'
+access_single_apply alice >"$work/output" 2>&1 && fail 'single-user gate allowed an unconfigured account'
+access_profile_apply root key "$work/keys/root" '' prohibit-password || fail 'root profile before single-user gate'
+apply alice key_password_totp
+apply bob key
+cp "$PAM_SSHD" "$work/pam-before"
+cp "$(access_profile_pam root)" "$work/root-before"
+cp "$(access_profile_pam alice)" "$work/alice-before"
+VH_CHANGES="$work/state/changes"
+change_begin 'Single SSH account gate' sshd >/dev/null
+access_root_track || fail 'single-user gate snapshot'
+access_single_preflight alice && access_single_apply alice || fail 'single-user gate installation'
+[[ $(access_single_user) == alice && $(access_root_policy) == no ]] || fail 'single-user gate metadata'
+grep -A2 -Fx '# BEGIN vhm user profiles' "$SSHD_CONFIG" | tail -n2 | cmp -s - <(printf 'Match all\n    AllowUsers alice\n') || fail 'single-user AllowUsers is not scoped before user profiles'
+cmp -s "$PAM_SSHD" "$work/pam-before" && cmp -s "$(access_profile_pam root)" "$work/root-before" &&
+  cmp -s "$(access_profile_pam alice)" "$work/alice-before" || fail 'single-user gate changed PAM'
+[[ $(access_profile_get bob) == key ]] || fail 'single-user gate removed another profile'
+access_single_apply root >"$work/output" 2>&1 && fail 'single-user gate accepted root as SSH entry'
+access_single_apply bob >"$work/output" 2>&1 && fail 'single-user gate switched entry account'
+for mode in password key password_totp key_totp; do
+  access_profile_preflight alice "$mode" >"$work/output" 2>&1 && fail "single SSH entry downgraded to $mode"
+  access_profile_apply alice "$mode" "$work/keys/alice" "$work/secrets/alice/totp" >"$work/output" 2>&1 && fail "single SSH entry applied downgrade to $mode"
+done
+access_profile_apply root key "$work/keys/root" '' prohibit-password >"$work/output" 2>&1 && fail 'single-user gate reopened root SSH'
+change_restore_files "$CHG_DIR" || fail 'single-user gate rollback'
+access_single_user >/dev/null && fail 'single-user rollback retained gate metadata'
+[[ $(access_root_policy) == prohibit-password ]] || fail 'single-user rollback lost original root policy'
+cmp -s "$PAM_SSHD" "$work/pam-before" && cmp -s "$(access_profile_pam alice)" "$work/alice-before" || fail 'single-user rollback changed PAM'
+access_single_apply alice || fail 'single-user gate reactivation'
+apply bob password
+access_root_apply && access_profile_disable_root alice && apply alice key_password_totp || fail 'updating profiles with active single-user gate'
+[[ $(access_single_user) == alice && $(access_root_policy) == no && $(access_profile_get bob) == password ]] || fail 'normal operations lost single-user policy'
+fake_allowusers=alice fake_permitroot=no fake_key="$work/keys/alice"
+access_single_expect alice || fail 'exact effective single-user allowlist'
+for fake_allowusers in root 'alice root' '*' 'alice alice'; do
+  access_single_expect alice >"$work/output" 2>&1 && fail "accepted widened effective allowlist $fake_allowusers"
+done
+fake_allowusers=alice fake_permitroot=yes
+access_single_expect alice >"$work/output" 2>&1 && fail 'single-user acceptance allowed root SSH'
+fake_permitroot=no fake_context_fail=1
+access_single_expect alice >"$work/output" 2>&1 && fail 'single-user acceptance ignored failed SSH context'
+fake_context_fail=0 fake_allowusers='' fake_permitroot=''
+
+fixture single-user-drift
+apply alice key_password_totp
+access_single_apply alice || fail 'single-user drift fixture setup'
+sed -i 's/AllowUsers alice/AllowUsers alice bob/' "$SSHD_CONFIG"
+access_single_preflight alice >"$work/output" 2>&1 && fail 'single-user preflight accepted widened managed block'
+access_profile_apply bob key "$work/keys/bob" '' >"$work/output" 2>&1 && fail 'ordinary update accepted drifted single-user gate'
+
+for invalid in root absent weak policy empty unknown; do
+  fixture "single-user-invalid-$invalid"
+  apply alice key_password_totp
+  access_single_apply alice || fail 'single-user invalid metadata fixture setup'
+  python3 - "$ACCESS_PROFILES_STATE" "$invalid" <<'PY' || fail 'invalid single-user metadata fixture'
+import json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+data = json.loads(path.read_text())
+kind = sys.argv[2]
+if kind == 'root':
+    data['ssh_user'] = 'root'
+elif kind == 'absent':
+    data['ssh_user'] = 'bob'
+elif kind == 'weak':
+    data['profiles']['alice']['mode'] = 'key_totp'
+elif kind == 'policy':
+    data['root_policy'] = 'yes'
+elif kind == 'empty':
+    data['ssh_user'] = ''
+elif kind == 'unknown':
+    data['unrecognized'] = True
+path.write_text(json.dumps(data))
+PY
+  access_single_user >"$work/output" 2>&1 && fail "accepted invalid single-user metadata: $invalid"
+  access_root_apply >"$work/output" 2>&1 && fail "root operation accepted invalid single-user metadata: $invalid"
+done
 
 fixture snapshot
 apply root key_totp

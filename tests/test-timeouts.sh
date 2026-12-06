@@ -16,7 +16,9 @@ mkdir "$test_dir/bin"
 cat >"$test_dir/bin/systemctl" <<'SH'
 #!/usr/bin/env bash
 [[ ${SYSTEMD_PAGER:-} == cat ]] || exit 1
-printf 'Result=success\nExecMainStatus=0\n'
+printf '%s\n' "${VH_TEST_SYSTEMD_RESULT-Result=success
+ExecMainStatus=0}"
+exit "${VH_TEST_SYSTEMD_EXIT:-0}"
 SH
 chmod 755 "$test_dir/bin/systemctl"
 export PATH="$test_dir/bin:$PATH"
@@ -26,6 +28,18 @@ vh_systemctl show fixture >"$test_dir/systemctl-output" || fail 'systemctl pager
 output=$(cat "$test_dir/systemctl-output")
 [[ $output == $'Result=success\nExecMainStatus=0' ]] || fail 'systemctl pager not disabled'
 [[ $SYSTEMD_PAGER == invalid-pager ]] || fail 'systemctl pager override leaked'
+# shellcheck source=/dev/null
+source <(sed -n '/^assert_service_success() {$/,/^}$/p' tests/integration/systemd-guard.sh)
+declare -F assert_service_success >/dev/null || fail 'systemd result assertion missing'
+assert_service_success fixture >/dev/null || fail 'successful systemd result rejected'
+for result in $'Result=failed\nExecMainStatus=0' $'Result=success\nExecMainStatus=1' 'Result=success' 'ExecMainStatus=0' ''; do
+  export VH_TEST_SYSTEMD_RESULT="$result"
+  assert_service_success fixture >/dev/null && fail 'unsuccessful systemd result accepted'
+done
+unset VH_TEST_SYSTEMD_RESULT
+export VH_TEST_SYSTEMD_EXIT=1
+assert_service_success fixture >/dev/null && fail 'failed systemctl query accepted'
+unset VH_TEST_SYSTEMD_EXIT
 cat >"$test_dir/bin/timeout" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$VH_TEST_TIMEOUT_LOG"

@@ -55,6 +55,27 @@ jobs:
                 bash tests/check.sh
               fi
             '
+  systemd-guard:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - name: Real systemd rollback lifecycle
+        run: |
+          work=$(sudo mktemp -d /opt/vhm-ci.XXXXXX)
+          sudo bash -euc '
+            source=$1
+            work=$2
+            cp -a "$source/." "$work/"
+            chown -R root:root "$work"
+            chmod -R go-w "$work"
+            cd "$work"
+            VHM_SYSTEMD_INTEGRATION=1 bash tests/integration/systemd-guard.sh runtime "$work/state"
+          ' -- "$GITHUB_WORKSPACE" "$work"
   access-auth:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -68,7 +89,6 @@ jobs:
         env:
           TEST_IMAGE: ${{ matrix.image }}
         run: |
-          # The root verifier reads the ordinary user's sshd process in the container's PID namespace.
           docker run --rm \
             --cap-add SYS_PTRACE \
             --mount "type=bind,source=$GITHUB_WORKSPACE,target=/source,readonly" \
@@ -82,7 +102,6 @@ jobs:
               chmod -R go-w /workspace
               cd /workspace/vhm
               export DEBIAN_FRONTEND=noninteractive
-              # Minimal Ubuntu images may lack a CA bundle until ca-certificates is installed.
               apt_opts=(
                 -o Acquire::https::CAInfo=/run/vhm-ci-ca-certificates.crt
                 -o Acquire::Retries=3

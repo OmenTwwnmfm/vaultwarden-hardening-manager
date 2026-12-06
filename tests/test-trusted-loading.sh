@@ -15,6 +15,13 @@ reject() {
   [[ ! -e $test_dir/executed ]] || fail "$1 executed untrusted content"
 }
 bash "$test_dir/scripts/vh-changes.sh" list >/dev/null || fail 'trusted entry rejected'
+bash "$test_dir/scripts/vh-ssh.sh" status >"$test_dir/ssh-status" 2>&1 || { cat "$test_dir/ssh-status"; fail 'split SSH entry rejected'; }
+if ((EUID == 0)); then
+  chown 65534:65534 "$test_dir/scripts/lib/base.sh"
+  reject 'foreign owned module'
+  chown 0:0 "$test_dir/scripts/lib/base.sh"
+  bash "$test_dir/scripts/vh-changes.sh" list >/dev/null || fail 'restored root owned module rejected'
+fi
 printf '\nprintf executed >"%s/executed"\n' "$test_dir" >>"$test_dir/scripts/lib/base.sh"
 chmod g+w "$test_dir/scripts/lib/base.sh"
 reject 'group writable module'
@@ -25,6 +32,16 @@ reject 'symlink module'
 rm "$test_dir/scripts/lib/base.sh"
 mv "$test_dir/base.sh" "$test_dir/scripts/lib/base.sh"
 cp scripts/lib/base.sh "$test_dir/scripts/lib/base.sh"
+printf '\nprintf executed >"%s/executed"\n' "$test_dir" >>"$test_dir/scripts/lib/ssh-console-auth.sh"
+chmod g+w "$test_dir/scripts/lib/ssh-console-auth.sh"
+reject 'group writable SSH console module'
+chmod g-w "$test_dir/scripts/lib/ssh-console-auth.sh"
+mv "$test_dir/scripts/lib/ssh-console-auth.sh" "$test_dir/ssh-console-auth.sh"
+ln -s "$test_dir/ssh-console-auth.sh" "$test_dir/scripts/lib/ssh-console-auth.sh"
+reject 'symlink SSH console module'
+rm "$test_dir/scripts/lib/ssh-console-auth.sh"
+cp scripts/lib/ssh-console-auth.sh "$test_dir/scripts/lib/ssh-console-auth.sh"
+bash "$test_dir/scripts/vh-ssh.sh" status >/dev/null || fail 'restored SSH console modules rejected'
 printf '\nprintf executed >"%s/executed"\n' "$test_dir" >>"$test_dir/scripts/vh-common.sh"
 chmod o+w "$test_dir/scripts/vh-common.sh"
 reject 'writable common entry'

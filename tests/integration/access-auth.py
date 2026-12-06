@@ -12,10 +12,12 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 import paramiko
@@ -101,7 +103,7 @@ def fixture(arguments):
             write_private(arguments.key_file, public_key, mode=0o644)
         elif name == "keyonly":
             write_private(keys / credentials["key_user"], public_key, mode=0o644)
-    for name in ("root", credentials["user"]):
+    for name in ("root", credentials["user"], credentials["key_user"]):
         seed_file = seed_directory / name / "totp"
         seed_file.parent.mkdir(parents=True, exist_ok=True)
         seed_file.parent.chmod(0o700)
@@ -445,6 +447,70 @@ def ssh_login_checks(credentials):
                     "sudo did not preserve the original SSH login identity: " + result.detail())
     finally:
         ordinary.close()
+    rootless_ssh_login_check(credentials, username, command)
+
+
+def rootless_ssh_login_check(credentials, username, command):
+    import pwd
+
+    account = pwd.getpwnam(username)
+    with tempfile.TemporaryDirectory(prefix="vhm-rootless-", dir=account.pw_dir) as directory:
+        path = Path(directory)
+        os.chown(path, account.pw_uid, account.pw_gid)
+        private_key = paramiko.RSAKey.from_private_key_file(str(Path(credentials["work"]) / "managed.key"))
+        host_key = paramiko.RSAKey.generate(2048)
+        host_key.write_private_key_file(str(path / "hostkey"))
+        write_private(path / "authorized_keys", f"{private_key.get_name()} {private_key.get_base64()}\n")
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+        write_private(path / "sshd_config", "\n".join((
+            f"Port {port}", "ListenAddress 127.0.0.1", f"HostKey {path / 'hostkey'}",
+            f"PidFile {path / 'sshd.pid'}", "UsePAM no", "PubkeyAuthentication yes",
+            "PasswordAuthentication no", "KbdInteractiveAuthentication no",
+            "AuthenticationMethods publickey", f"AuthorizedKeysFile {path / 'authorized_keys'}",
+            f"AllowUsers {username}", "StrictModes yes", "UseDNS no", "PrintMotd no", "LogLevel ERROR", "",
+        )))
+        for child in path.iterdir():
+            child.chmod(0o600)
+            os.chown(child, account.pw_uid, account.pw_gid)
+        daemon = subprocess.Popen(
+            ["/usr/sbin/sshd", "-D", "-e", "-f", str(path / "sshd_config")],
+            user=account.pw_uid, group=account.pw_gid, extra_groups=[],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        transport = None
+        try:
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                require(daemon.poll() is None, "rootless SSH fixture exited before accepting a connection")
+                try:
+                    connection = socket.create_connection(("127.0.0.1", port), timeout=1)
+                    break
+                except OSError:
+                    time.sleep(0.05)
+            else:
+                raise IntegrationFailure("rootless SSH fixture did not start")
+            transport = paramiko.Transport(connection)
+            transport.banner_timeout = 10
+            transport.auth_timeout = 10
+            transport.start_client(timeout=10)
+            require(transport.get_remote_server_key() == host_key, "rootless SSH host key did not match its fixture")
+            transport.auth_publickey(username, private_key)
+            require(transport.is_authenticated(), "rootless publickey SSH fixture did not authenticate")
+            with sudo_shell(transport) as channel:
+                result = sudo_command(channel, credentials, username=username, command=f"{command} 未识别")
+                require(result.status == 0 and result.passwords > 0,
+                        "rootless user-owned SSH daemon was accepted as a trusted login: " + result.detail())
+        finally:
+            if transport is not None:
+                transport.close()
+            daemon.terminate()
+            try:
+                daemon.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                daemon.kill()
+                daemon.wait(timeout=10)
 
 
 CREATE_DONE = re.compile(rb"\r\nVHM_CREATE_DONE:([0-9]+)\r\n")
@@ -539,6 +605,11 @@ def create_user_checks(credentials):
 MENU_DONE = re.compile(rb"\r\nVHM_MENU_DONE:([0-9]+)\r\n")
 ROOT_PHASE = re.compile(
     rb"sudo -k /usr/local/bin/vhm access-verify ([0-9]{8}-[0-9]{6}-[0-9]+) (login|final)\r?\n.*?"
+    + re.escape("新窗口验证完成后输入 yes（其他输入回滚）: ".encode("utf-8")),
+    re.DOTALL,
+)
+SU_PHASE = re.compile(
+    rb"su --pty - ([a-z_][a-z0-9_-]*) -c '((?:sudo -k )?/usr/local/bin/vhm access-verify ([0-9]{8}-[0-9]{6}-[0-9]+) (login|final))'\r?\n.*?"
     + re.escape("新窗口验证完成后输入 yes（其他输入回滚）: ".encode("utf-8")),
     re.DOTALL,
 )
@@ -666,6 +737,207 @@ def root_switch_checks(credentials, control, username, ssh_config, original_ssh,
                 "root SSH rollback changed PAM or sudo policy")
         legacy_login(credentials, "root", True)
         print(f"PASS access-auth root-switch-{scenario}")
+
+
+def su_command(channel, credentials, target, command="/usr/bin/id -u", password_mode="correct"):
+    channel.sendall(f"su --pty - {target} -c {shlex.quote(command)}; printf '\\nVHM_SU_DONE:%s\\n' \"$?\"\n")
+    pending = ""
+    output = ""
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    prompts = {"password": 0, "token": 0}
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if not channel.recv_ready():
+            require(not channel.closed, "su shell closed unexpectedly")
+            time.sleep(0.05)
+            continue
+        received = decoder.decode(channel.recv(4096))
+        pending += received
+        output += received
+        result = re.search(r"VHM_SU_DONE:([0-9]+)[\r\n]", pending)
+        if result:
+            return sudo_result(int(result.group(1)), prompts, output)
+        while True:
+            challenge = SUDO_CHALLENGE.search(pending)
+            if challenge is None:
+                break
+            pending = pending[challenge.end():]
+            require(challenge.lastgroup == "password", "su unexpectedly changed the target account's TOTP policy")
+            prompts["password"] += 1
+            require(prompts["password"] <= 6, "su repeated too many password challenges")
+            password = credentials["accounts"][target]["password"]
+            if password_mode == "login":
+                password = credentials["accounts"][credentials["key_user"]]["password"]
+            elif password_mode == "wrong":
+                password += "!"
+            elif password_mode == "missing":
+                password = ""
+            channel.sendall(password + "\n")
+    raise IntegrationFailure("su conversation timed out: " + sudo_result(None, prompts, output).detail())
+
+
+@contextmanager
+def su_login_shell(credentials):
+    username = credentials["key_user"]
+    transport, prompts = profile_login(credentials, username, "key_password_totp")
+    require(transport is not None, "non-sudo account's three-factor SSH login was rejected")
+    try:
+        require(prompts["password"] > 0 and prompts["token"] > 0, "non-sudo SSH skipped an authentication factor")
+        require(execute_id(transport, username, "key_password_totp") != "0", "SSH login account unexpectedly is root")
+        with sudo_shell(transport) as channel:
+            yield channel
+    finally:
+        transport.close()
+
+
+def su_phase(channel, phase, target):
+    match = wait_match(channel, SU_PHASE, f"su switch {phase} prompt", timeout=25, completed=MENU_DONE)
+    require(match.group(1).decode("ascii") == target, "su switch requested another target account")
+    require(match.group(4).decode("ascii") == phase, "su switch requested another verification phase")
+    change = match.group(3).decode("ascii")
+    command = ("sudo -k " if target != "root" else "") + f"/usr/local/bin/vhm access-verify {change} {phase}"
+    require(match.group(2).decode("ascii") == command, "su switch displayed an unexpected verification command")
+    return change, command
+
+
+def su_policy_snapshot():
+    paths = [Path("/etc/pam.d") / name for name in ("su", "su-l", "common-auth", "sudo", "sudo-i", "vhm-access-sudo")]
+    paths += [Path("/etc/sudoers"), *sorted(Path("/etc/sudoers.d").iterdir())]
+    return {str(path): path.read_bytes() if path.is_file() else None for path in paths}
+
+
+def su_verify_rejected(credentials, record, phase):
+    from pwd import getpwnam
+
+    username = credentials["key_user"]
+    command = f"/usr/local/bin/vhm access-verify {record.name} {phase}"
+    marker = record / f"access-verified-{phase}"
+    spoofed = {
+        **os.environ,
+        "SUDO_USER": username,
+        "SUDO_UID": str(getpwnam(username).pw_uid),
+        "SUDO_COMMAND": command,
+        "SSH_CONNECTION": "127.0.0.1 40222 127.0.0.1 2222",
+    }
+    result = subprocess.run(command.split(), env=spoofed, capture_output=True, check=False, timeout=20)
+    require(result.returncode != 0 and not marker.exists(), "spoofed console context verified the su migration")
+    root, _prompts = profile_login(credentials, "root", "key")
+    require(root is not None, "root SSH closed before su login verification")
+    try:
+        channel = root.open_session(timeout=10)
+        try:
+            channel.exec_command(command)
+            require(channel.recv_exit_status() != 0 and not marker.exists(), "root SSH verified an ordinary account's su migration")
+        finally:
+            channel.close()
+    finally:
+        root.close()
+
+
+def su_factor_checks(credentials, channel, target):
+    username = credentials["key_user"]
+    for options in (
+        {"key_mode": "missing"}, {"key_mode": "wrong"},
+        {"password_mode": "missing"}, {"password_mode": "wrong"},
+        {"token_mode": "missing"}, {"token_mode": "wrong"}, {"token_mode": "foreign"},
+    ):
+        reject_profile(credentials, username, "key_password_totp", **options)
+    reject_profile(credentials, username, "password")
+    denied = sudo_command(channel, credentials, username=username, noninteractive=True, invalidate=True)
+    require(denied.status != 0, "SSH login account obtained sudo privileges")
+    for password_mode in ("wrong", "login", "missing"):
+        result = su_command(channel, credentials, target, password_mode=password_mode)
+        require(result.status != 0 and result.passwords > 0 and not result.ran_as_root,
+                "su accepted an incorrect target password: " + result.detail())
+    result = su_command(channel, credentials, target)
+    require(result.status == 0 and result.passwords == 1 and result.tokens == 0,
+            "su did not use the target account's password: " + result.detail())
+    require(result.ran_as_root == (target == "root"), "su entered an unexpected account")
+
+
+def su_switch_checks(credentials):
+    username = credentials["key_user"]
+    changes = Path(credentials["work"]) / "state" / "changes"
+    ssh_config = Path("/etc/ssh/sshd_config")
+    original_ssh = ssh_config.read_bytes()
+    original_pam = pam_snapshot()
+    original_policy = su_policy_snapshot()
+    groups = subprocess.check_output(["id", "-Gn", "--", username], text=True, timeout=10).split()
+    require(groups == [username], "su fixture account already has supplementary privileges")
+    root, _prompts = profile_login(credentials, "root", "key")
+    require(root is not None, "root SSH login failed before su workflows")
+    try:
+        with sudo_shell(root) as control:
+            for target, scenario, seconds in (
+                ("root", "unverified", 90), ("root", "timeout", 30),
+                ("root", "confirmed", 240), (credentials["other"], "confirmed", 120),
+            ):
+                with password_shell(credentials, username) as old:
+                    control.sendall(f"/usr/local/bin/vhm test-su-switch {seconds} {target}; printf '\\nVHM_MENU_DONE:%s\\n' \"$?\"\n")
+                    wait_marker(control, CONFIRM_PROMPT, "su migration confirmation", completed=MENU_DONE)
+                    control.sendall("yes\n")
+                    change, command = su_phase(control, "login", target)
+                    record = changes / change
+                    marker = record / "access-verified-login"
+                    require((record / "access-kind").read_text().strip() == "su" and
+                            (record / "access-target").read_text().strip() == target,
+                            "su migration did not record its authentication target")
+                    require(not marker.exists(), "su login verified before the replacement SSH session")
+                    legacy_login(credentials, "root", True)
+                    require(su_policy_snapshot() == original_policy, "su migration changed su, sudo or shared PAM policies")
+                    if scenario == "unverified":
+                        control.sendall("yes\n")
+                    else:
+                        stale = su_command(old, credentials, target, command)
+                        require(stale.status != 0 and not marker.exists(), "old SSH connection verified the su migration")
+                        if scenario == "confirmed" and target == "root":
+                            su_verify_rejected(credentials, record, "login")
+                        with su_login_shell(credentials) as fresh:
+                            if scenario == "confirmed" and target == "root":
+                                su_factor_checks(credentials, fresh, target)
+                            result = su_command(fresh, credentials, target, command)
+                            expected_prompts = 1 if target == "root" else 2
+                            require(result.status == 0 and result.passwords == expected_prompts and
+                                    result.tokens == 0 and marker.is_file(),
+                                    "new SSH and su login verification failed: " + result.detail())
+                            control.sendall("yes\n")
+                            final_change, final_command = su_phase(control, "final", target)
+                            require(final_change == change, "su migration changed transaction between phases")
+                            legacy_login(credentials, "root", False)
+                            legacy_login(credentials, "root", False, password=True)
+                            legacy_login(credentials, credentials["other"], False)
+                            legacy_login(credentials, credentials["user"], False)
+                            require(su_policy_snapshot() == original_policy, "SSH cutover changed su or sudo policy")
+                            if scenario == "confirmed":
+                                final_marker = record / "access-verified-final"
+                                stale = su_command(fresh, credentials, target, final_command)
+                                require(stale.status != 0 and not final_marker.exists(), "reused login connection verified the final su phase")
+                                with su_login_shell(credentials) as final:
+                                    result = su_command(final, credentials, target, final_command)
+                                    require(result.status == 0 and result.passwords == expected_prompts and
+                                            result.tokens == 0 and final_marker.is_file(),
+                                            "fresh SSH and su final verification failed: " + result.detail())
+                                control.sendall("yes\n")
+                    status = menu_done(control, f"su switch {target} {scenario} result", timeout=seconds + 15)
+                if scenario == "confirmed":
+                    require(status == 0 and (record / "status").read_text().strip() == "confirmed",
+                            "su migration did not commit after both new-session verifications")
+                    require(subprocess.check_output(["id", "-Gn", "--", username], text=True, timeout=10).split() == groups,
+                            "su migration changed login-account group privileges")
+                    with su_login_shell(credentials) as final:
+                        denied = sudo_command(final, credentials, username=username, noninteractive=True, invalidate=True)
+                        require(denied.status != 0, "confirmed SSH login account unexpectedly obtained sudo")
+                    control.sendall(f"/usr/local/bin/vhm test-root-rollback {change}; printf '\\nVHM_MENU_DONE:%s\\n' \"$?\"\n")
+                    require(menu_done(control, "su migration cleanup") == 0, "confirmed su migration could not be rolled back")
+                require((record / "status").read_text().strip() == "rolled_back" and ssh_config.read_bytes() == original_ssh,
+                        f"su migration {scenario} did not restore SSH")
+                require(pam_snapshot() == original_pam and su_policy_snapshot() == original_policy,
+                        f"su migration {scenario} did not restore PAM and sudo policy")
+                legacy_login(credentials, "root", True)
+                legacy_login(credentials, username, True)
+                print(f"PASS access-auth su-switch-{target}-{scenario}")
+    finally:
+        root.close()
 
 
 def boot_ticks():
@@ -805,6 +1077,9 @@ def check(arguments):
     elif arguments.stage in ("verify-login", "verify-final"):
         with report_step(arguments.stage):
             verify_checks(credentials, arguments.change, arguments.stage.removeprefix("verify-"))
+    elif arguments.stage == "su-switch":
+        with report_step(arguments.stage):
+            su_switch_checks(credentials)
     print(f"PASS access-auth {arguments.stage}")
 
 
@@ -813,7 +1088,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "stage",
-        choices=("fixture", "baseline", "login-identity", "create-user", "stage-one", "stage-two", "verify-login", "verify-final", "rollback", "profiles", "profiles-updated"),
+        choices=("fixture", "baseline", "login-identity", "create-user", "stage-one", "stage-two", "verify-login", "verify-final", "rollback", "profiles", "profiles-updated", "su-switch"),
     )
     parser.add_argument("work")
     parser.add_argument("--key-file")

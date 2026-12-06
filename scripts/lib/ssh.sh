@@ -51,6 +51,19 @@ while pid > 1 and pid not in seen and len(seen) < 128:
         account = pwd.getpwnam(username)
         if account.pw_name != username or account.pw_uid != real_uid or real_uid != effective_uid:
             continue
+        if real_uid != 0:
+            try:
+                monitor = f'/proc/{pid}'
+                with open(monitor + '/status', encoding='ascii', errors='replace') as stream:
+                    monitor_status = dict(line.split(':', 1) for line in stream if ':' in line)
+                with open(monitor + '/cmdline', 'rb') as stream:
+                    monitor_command, monitor_separator, _ = stream.read(2048).partition(b'\0')
+                if (list(map(int, monitor_status['Uid'].split()[:2])) != [0, 0] or
+                        not os.path.samefile(path + '/exe', monitor + '/exe') or not monitor_separator or
+                        monitor_command.rstrip(b' ') != f'{program}: {username} [priv]'.encode('ascii')):
+                    sys.exit(1)
+            except (OSError, IndexError, KeyError, ValueError):
+                sys.exit(1)
         if expected[0]:
             if expected != [username, str(real_uid)]:
                 sys.exit(1)
@@ -103,7 +116,7 @@ sshd_eff() {
     addr=$(who am i 2>/dev/null | awk '{ print $NF }' | tr -d '()')
   fi
   [[ $addr =~ ^[0-9a-fA-F:.]+$ ]] || addr=203.0.113.1
-  user=$(access_user) || user=root
+  user=$(access_user) || user=$(access_single_user) || user=root
   out=$("$SSHD_BIN" -T -C "user=$user,host=vhm-check,addr=$addr" 2>/dev/null) || out=""
   [[ -n $out ]] || out=$("$SSHD_BIN" -T 2>/dev/null) || out=""
   # OpenSSH 10.x 的 sshd -T 输出配置名用驼峰（Port、PasswordAuthentication），旧版是全小写；统一转成小写
@@ -187,7 +200,7 @@ ssh_reload() {
 
 ssh_pam_auth_file() {
   local user
-  user=$(access_user) || user=root
+  user=$(access_user) || user=$(access_single_user) || user=root
   if access_profile_get "$user" >/dev/null 2>&1; then
     access_profile_pam "$user"
   elif [[ -f $(access_profile_state) && -f $PAM_ACCESS_LEGACY ]]; then

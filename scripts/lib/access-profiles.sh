@@ -116,10 +116,11 @@ def profile_path(name):
 def read_state():
     path = checked(state_file, missing=True, private=True)
     if not path.exists():
-        return {}, ''
+        return {}, '', ''
     data = json.loads(text(path))
     fields = {'version', 'profiles'}
-    if not isinstance(data, dict) or set(data) not in (fields, fields | {'root_policy'}) or data['version'] != 1:
+    if (not isinstance(data, dict) or not fields <= set(data) <= fields | {'root_policy', 'ssh_user'} or
+            data['version'] != 1):
         refuse('SSH profile 元数据版本或结构不受支持')
     root_policy = data.get('root_policy', '')
     if root_policy not in ('', *ROOT_POLICIES):
@@ -137,7 +138,12 @@ def read_state():
             if required:
                 safe_path(entry[field])
         profile_path(name)
-    return profiles, root_policy
+    ssh_user = data.get('ssh_user', '')
+    if ('ssh_user' in data and (not isinstance(ssh_user, str) or not valid_user(ssh_user) or
+            ssh_user == 'root' or root_policy != 'no' or
+            profiles.get(ssh_user, {}).get('mode') != 'key_password_totp')):
+        refuse('仅允许单个普通用户 SSH 的元数据无效，需先回滚或人工审核')
+    return profiles, root_policy, ssh_user
 
 def read_secret(value):
     path = checked(value, private=True)
@@ -185,8 +191,10 @@ def render_dispatch(profiles):
     lines += ['auth substack ' + Path(pam_legacy).name, END_PAM]
     return '\n'.join(lines) + '\n'
 
-def render_ssh(profiles, root_policy):
+def render_ssh(profiles, root_policy, ssh_user):
     lines = [BEGIN_SSH]
+    if ssh_user:
+        lines += ['Match all', '    AllowUsers ' + ssh_user]
     names = set(profiles) | ({'root'} if root_policy else set())
     for name in sorted(names):
         lines.append('Match User ' + name)
@@ -219,11 +227,11 @@ def split_managed(content, begin, end):
         refuse('受管认证块标记损坏或重复')
     return ''.join(lines[:first[0]]) + ''.join(lines[last[0] + 1:]), ''.join(lines[first[0]:last[0] + 1])
 
-def check_ssh(profiles, root_policy):
+def check_ssh(profiles, root_policy, ssh_user):
     original = text(checked(ssh_config))
     base, block = split_managed(original, BEGIN_SSH, END_SSH)
     if profiles or root_policy:
-        if block != render_ssh(profiles, root_policy) or not original.rstrip().endswith(END_SSH):
+        if block != render_ssh(profiles, root_policy, ssh_user) or not original.rstrip().endswith(END_SSH):
             refuse('SSH 受管 Match 块被修改或不在主配置尾部')
     elif block:
         refuse('存在无元数据的 SSH 受管配置，请先回滚或人工审核')
@@ -290,7 +298,7 @@ def check_pam(profiles):
             include = re.fullmatch(r'@include\s+(common-(account|password|session)(?:-noninteractive)?)', line)
             if not include or (include[1].endswith('-noninteractive') and include[2] != 'session'):
                 refuse('SSH PAM 有不受支持的 include')
-            if profiles and operation in ('verify', 'disable-root'):
+            if profiles and operation in ('verify', 'disable-root', 'single-check', 'single-apply'):
                 refuse('SSH PAM 受管块外存在未限制类型的 include')
             # PAM 的 @include 会包含所有类型；只保留非 auth 文件原本的账户、密码或会话规则。
             retained.append(f'{include[2]} include {include[1]}')
@@ -324,25 +332,32 @@ def ensure_state_parent():
         state_parent.mkdir(mode=0o700, parents=True)
     checked(state_file, missing=True, private=True)
 
-def write_ssh_state(base, profiles, root_policy):
+def write_ssh_state(base, profiles, root_policy, ssh_user):
     state = {'version': 1, 'profiles': profiles}
     if root_policy:
         state['root_policy'] = root_policy
-    atomic_write(ssh_config, base.rstrip('\n') + '\n\n' + render_ssh(profiles, root_policy), 0o600)
+    if ssh_user:
+        state['ssh_user'] = ssh_user
+    atomic_write(ssh_config, base.rstrip('\n') + '\n\n' + render_ssh(profiles, root_policy, ssh_user), 0o600)
     atomic_write(state_file, json.dumps(state, ensure_ascii=False, sort_keys=True, indent=2) + '\n', 0o600)
 
 try:
-    profiles, root_policy = read_state()
+    profiles, root_policy, ssh_user = read_state()
+    if operation == 'single-user':
+        if not ssh_user:
+            sys.exit(1)
+        print(ssh_user)
+        sys.exit(0)
     if operation == 'root-policy':
         if not root_policy:
             sys.exit(1)
         print(root_policy)
         sys.exit(0)
     if operation in ('root-check', 'root-apply'):
-        ssh_base = check_ssh(profiles, root_policy)
+        ssh_base = check_ssh(profiles, root_policy, ssh_user)
         if operation == 'root-apply' and root_policy != 'no':
             ensure_state_parent()
-            write_ssh_state(ssh_base, profiles, 'no')
+            write_ssh_state(ssh_base, profiles, 'no', ssh_user)
         sys.exit(0)
     if operation == 'get':
         if user in profiles:
@@ -362,8 +377,12 @@ try:
         for name in sorted(set(profiles) | {user}):
             print(profile_path(name))
         sys.exit(0)
-    if operation not in ('check', 'apply', 'verify', 'disable-root') or not valid_user(user) or mode not in MODES:
+    if operation not in ('check', 'apply', 'verify', 'disable-root', 'single-check', 'single-apply') or not valid_user(user) or mode not in MODES:
         refuse('无效的用户 SSH profile 操作')
+    if operation in ('single-check', 'single-apply') and (user == 'root' or (ssh_user and ssh_user != user)):
+        refuse('SSH 单用户入口必须为指定普通用户；更换入口请先回滚原变更')
+    if ssh_user == user and mode != 'key_password_totp':
+        refuse('SSH 唯一入口必须保留密钥、密码和 TOTP；更换认证方式请先回滚原变更')
     if requested_root_policy:
         if (operation != 'apply' or user != 'root' or
                 requested_root_policy != ('prohibit-password' if mode == 'key' else 'yes')):
@@ -371,7 +390,7 @@ try:
         if root_policy == 'no':
             refuse('本工具已关闭 root SSH；请先回滚关闭 root SSH 的变更')
     profile_path(user)
-    ssh_base = check_ssh(profiles, root_policy)
+    ssh_base = check_ssh(profiles, root_policy, ssh_user)
     retained, insertion, old_auth = check_pam(profiles)
     if wants_password(mode) or any(wants_password(entry['mode']) for entry in profiles.values()):
         check_common()
@@ -380,12 +399,18 @@ try:
             checked(entry['key'], public=name != 'root')
         if wants_totp(entry['mode']):
             read_secret(entry['secret'])
-    if operation == 'check':
+    if operation in ('check', 'single-check'):
+        sys.exit(0)
+    if operation == 'single-apply':
+        if profiles.get(user, {}).get('mode') != 'key_password_totp':
+            refuse('必须先配置普通用户的密钥、密码和 TOTP 登录')
+        ensure_state_parent()
+        write_ssh_state(ssh_base, profiles, 'no', user)
         sys.exit(0)
     if operation == 'disable-root':
         if user == 'root' or profiles.get(user, {}).get('mode') != 'key_password_totp':
             refuse('必须先配置替代 root SSH 的普通管理员')
-        write_ssh_state(ssh_base, profiles, 'no')
+        write_ssh_state(ssh_base, profiles, 'no', ssh_user)
         sys.exit(0)
     expected_profile = {'mode': mode, 'key': key if wants_key(mode) else '', 'secret': secret if wants_totp(mode) else ''}
     if operation == 'verify':
@@ -412,7 +437,7 @@ try:
     atomic_write(target, render_helper(updated[user]), 0o644)
     pam_lines = retained[:insertion] + render_dispatch(updated).rstrip('\n').splitlines() + retained[insertion:]
     atomic_write(pam_service, '\n'.join(pam_lines) + '\n', 0o644)
-    write_ssh_state(ssh_base, updated, requested_root_policy or root_policy)
+    write_ssh_state(ssh_base, updated, requested_root_policy or root_policy, ssh_user)
 except (ValueError, OSError, UnicodeError, TypeError) as error:
     print('SSH profile 安全预检拒绝：' + str(error), file=sys.stderr)
     sys.exit(1)
@@ -443,6 +468,26 @@ access_root_preflight() {
 }
 access_root_track() { change_track "$SSHD_CONFIG" && change_track "$(access_profile_state)"; }
 access_root_apply() { _access_profile_policy root-apply; }
+
+access_single_user() { _access_profile_policy single-user; }
+access_single_preflight() { access_profile_preflight "$1" key_password_totp && _access_profile_policy single-check "$1" key_password_totp; }
+access_single_apply() { _access_profile_policy single-apply "$1" key_password_totp; }
+access_single_expect() {
+  local user=$1 candidate addr actual eff connection=${SSH_CONNECTION:-}
+  [[ $(access_single_user) == "$user" ]] || return 1
+  sshd_test >/dev/null || return 1
+  for candidate in "$user" root vhm-excluded-probe; do
+    for addr in "${connection%% *}" 203.0.113.1 2001:db8::1; do
+      [[ -n $addr ]] || continue
+      eff=$(sshd_eff_for "$candidate" "$addr") || return 1
+      actual=$(awk '$1 == "allowusers" { $1=""; sub(/^ /, ""); print }' <<<"$eff")
+      [[ $actual == "$user" ]] || { log_err "$candidate 的 SSH AllowUsers 不是唯一入口 $user"; return 1; }
+      if [[ $candidate == root ]]; then
+        grep -Fxq 'permitrootlogin no' <<<"$eff" || { log_err 'root SSH 未关闭'; return 1; }
+      fi
+    done
+  done
+}
 
 access_profile_expect() { # 真实 sshd -T -C 验收，不允许退回全局显示结果
   local user=$1 mode=$2 key=${3:-} method password=no pubkey=no kbd=no addr eff actual setting expected

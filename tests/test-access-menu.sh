@@ -76,6 +76,24 @@ for user in root "$fixture_user"; do
   done
 done
 
+(
+  export TMPDIR="$test_dir"
+  ACCESS_KEYS_DIR="$test_dir/keys" ACCESS_SECRETS_DIR="$test_dir/secrets"
+  access_active() { return 1; }
+  sshd_eff_for() { printf 'usepam yes\n'; }
+  ga_install() { return 0; }
+  access_profile_preflight() { return 0; }
+  access_read_public_key() { printf 'read-key\n' >>"$trace"; return 1; }
+  : >"$trace"
+  access_profile_configure "$fixture_user" key_password_totp </dev/null >"$test_dir/output" 2>&1 && fail 'triple-factor SSH accepted an account without a password'
+  grep -Fq '尚无可用账户密码，请先设置密码' "$test_dir/output" || fail 'triple-factor SSH did not explain the missing password'
+  [[ ! -s $trace ]] || fail 'missing triple-factor password reached key setup or changes'
+  : >"$test_dir/password-ok-$fixture_user"
+  access_profile_configure "$fixture_user" key_password_totp </dev/null >"$test_dir/output" 2>&1 && fail 'fixture key-read refusal was ignored'
+  [[ $(<"$trace") == read-key ]] || fail 'valid account password did not reach triple-factor SSH preparation'
+  rm -f -- "$test_dir/password-ok-$fixture_user"
+) || exit 1
+
 # 保留真正的 access_choose_user，验证菜单输入确实传递选定用户而不是旧的全局 root 配置。
 access_profile_get() { return 1; }
 access_profile_configure() { printf 'profile\t%s\t%s\n' "$1" "$2" >>"$trace"; }
@@ -87,6 +105,7 @@ grep -Fq '只配置 SSH 请使用 [06] 的 [1]–[4]' "$test_dir/output" || fail
 [[ ! -s $trace ]] || fail 'advanced migration changed anything before verifying sudo'
 
 access_setup() { printf 'advanced\t%s\n' "${1:-missing}" >>"$trace"; }
+access_su_setup() { printf 'su-setup\t%s\n' "$1" >>"$trace"; }
 configure_auth_mode() { printf 'legacy-global\n' >>"$trace"; return 1; }
 for choice in 1 2 3 4; do
   case $choice in 1) mode=password ;; 2) mode=key ;; 3) mode=password_totp ;; 4) mode=key_totp ;; esac
@@ -98,6 +117,21 @@ for choice in 1 2 3 4; do
   access_auth_menu <<<"$(printf '2\n%s\n%s\n' "$fixture_user" "$choice")" >"$test_dir/output" 2>&1 || fail 'ordinary-user menu returned failure'
   [[ $(<"$trace") == $'profile\t'"$fixture_user"$'\t'"$mode" ]] || fail "ordinary-user mode $choice did not dispatch correctly"
   grep -Fq '[6]' "$test_dir/output" || fail 'ordinary-user menu omitted administrator migration'
+done
+
+: >"$trace"
+access_auth_menu < <(printf '2\n%s\n9\n' "$fixture_user") >"$test_dir/output" 2>&1 || fail 'su setup menu returned failure'
+[[ $(<"$trace") == $'su-setup\t'"$fixture_user" ]] || fail 'su setup discarded the selected username'
+grep -Fq '[9] 仅此普通用户可 SSH' "$test_dir/output" || fail 'ordinary-user menu omitted the exclusive SSH and su flow'
+: >"$trace"
+access_auth_menu < <(printf '2\n%s\n10\n' "$fixture_user") >"$test_dir/output" 2>&1 || fail 'standalone triple-factor menu returned failure'
+[[ $(<"$trace") == $'profile\t'"$fixture_user"$'\tkey_password_totp' ]] || fail 'standalone triple-factor choice configured the wrong mode'
+grep -Fq '[10] 仅配置 SSH：密钥 + 密码 + TOTP（不授予 sudo）' "$test_dir/output" || fail 'standalone triple-factor menu did not explain its permission boundary'
+for choice in 9 10; do
+  : >"$trace"
+  access_auth_menu < <(printf '1\n%s\n0\n' "$choice") >"$test_dir/output" 2>&1 || fail 'root ordinary-only option did not return safely'
+  [[ ! -s $trace ]] || fail "root invoked ordinary-only option $choice"
+  grep -Eq '\[(9|10)\]' "$test_dir/output" && fail 'root menu advertised ordinary-only SSH options'
 done
 
 # Invalid choices and usernames should be retried in the current step, then continue normally.

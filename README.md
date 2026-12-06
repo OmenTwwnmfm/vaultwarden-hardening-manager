@@ -10,7 +10,7 @@
 ![Panel](https://img.shields.io/badge/panel-1Panel-1677ff)
 ![SSH](https://img.shields.io/badge/ssh-password%20%7C%20key%20%7C%20TOTP-16a34a)
 ![Protection](https://img.shields.io/badge/protection-Fail2Ban-dc2626)
-![Version](https://img.shields.io/badge/version-0.6.3-blue)
+![Version](https://img.shields.io/badge/version-0.7.0-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/actions/workflows/ci.yml/badge.svg)
 
@@ -26,7 +26,7 @@
 
 1Panel 继续负责部署、HTTPS 证书和反向代理；`vhm` 负责安全加固和 Vaultwarden 应用设置；兄弟项目 [vaultwarden-backup-manager](https://github.com/OmenTwwnmfm/vaultwarden-backup-manager)（`vbm`）负责备份与恢复。修改 Vaultwarden 前，`vhm` 只会提醒你前往 `vbm` 手动备份，不会自动调用备份任务。
 
-**当前版本：[`v0.6.3`](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/releases/tag/v0.6.3)。** 启动和 `[27]` 检查源码更新时，先显示当前版本、目标版本和更新内容；输入 `yes` 才更新，输入 `0` 取消。历次变更见[更新日志](CHANGELOG.md)。
+**当前版本：[`v0.7.0`](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/releases/tag/v0.7.0)。** 启动和 `[27]` 检查源码更新时，先显示当前版本、目标版本和更新内容；输入 `yes` 才更新，输入 `0` 取消。历次变更见[更新日志](CHANGELOG.md)。
 
 ## 快速开始
 
@@ -44,7 +44,7 @@ sudo bash ./run.sh
 
 > **修改 SSH 前先打开 VPS 服务商的 VNC 控制台，并保留当前 SSH 会话。** 修改后用新连接验证成功，再回原窗口确认。
 
-以后在任意目录运行 `sudo vhm` 即可打开菜单。已有安装仍使用旧仓址时，参见[仓库改名后的升级步骤](docs/使用手册.md#仓库改名后的升级)。
+以后在任意目录运行 `sudo vhm` 即可打开菜单。使用 `[06] → [9]` 的无 sudo 登录用户时，先执行 `su - root` 并输入 root 密码，再运行 `vhm`。已有安装仍使用旧仓址时，参见[仓库改名后的升级步骤](docs/使用手册.md#仓库改名后的升级)。
 
 ## 主菜单预览
 
@@ -68,7 +68,7 @@ sudo bash ./run.sh
 | 项目 | 说明 |
 |---|---|
 | 系统 | Ubuntu / Debian，使用 systemd 管理服务与回滚保护 |
-| 权限 | root 或可使用 `sudo` 的账号；项目目录需由 root 所有、普通用户不可写 |
+| 权限 | 以 root 运行，或先通过 `sudo` / `su` 提权；项目目录需由 root 所有、普通用户不可写 |
 | Vaultwarden | 主要面向 1Panel 应用商店的 Docker 部署；通过容器 `/data` 挂载识别实例，用户列表读取 SQLite |
 | 1Panel 和防火墙 | 面板管理通过 1Panel v2 的 `1pctl`；`[15]` 可管理 1Panel iptables 和 UFW 规则，并只读识别 nftables |
 
@@ -104,14 +104,15 @@ sudo bash ./run.sh
 ### SSH 登录方式与 2FA
 
 - `[06]` 先选 root 或普通用户。输入普通用户名后，如果系统没有这个账号，可以输入 `yes` 创建，并用系统 `passwd` 设置密码。创建的账号没有自动授予的 sudo 权限，原有 SSH 规则保留到你另行选择并应用登录方式。
-- 为选中的账号设置密码登录（不建议）、密钥登录、密码 + TOTP 或密钥 + TOTP。每个用户独立配置，其他账号保留原认证方式。
+- 为选中的账号设置密码登录（不建议）、密钥登录、密码 + TOTP 或密钥 + TOTP。普通用户子菜单的 `[10]` 还可单独配置密钥 + 账户密码 + TOTP；这些选项只改变所选账号的认证方式，不授予 sudo，也不关闭其他账号的 SSH。
+- 普通用户子菜单的 `[9]` 提供完整的「仅此普通用户可 SSH」方案：登录须通过密钥、该用户密码与 TOTP，登录用户没有 sudo；需要管理时运行 `su - root`，输入 root 密码，或切换到已有 sudo 权限的管理员。向导先保留原 SSH 入口，两次新连接分别验证 SSH 和 `su`，最后才保留唯一用户限制。其他账号的 SSH、SFTP 及依赖 SSH 的任务将不能新建连接，现有会话保留。详见[使用手册](docs/使用手册.md#47-仅普通用户三项-ssh-登录与-su-提权)。
 - 普通用户子菜单的 `[7]` 可在确认后授予需要账户密码的完整 sudo 管理权限。`[8]` 要求在切换前后分别新建普通用户 SSH 连接，直接运行向导给出的 sudo 验证命令，再回原窗口确认。关闭后只禁止 root 建立新的 SSH 连接，当前 root 会话会保留。两项可独立使用；使用 `[25]` 撤销时，先恢复依赖这项授权的登录变更。详见[使用手册](docs/使用手册.md#46-授予-sudo-与关闭-root-ssh)。
 - 普通用户子菜单的 `[6]` 是可选的管理员方案：SSH 必须通过公钥、账户密码和 TOTP；新会话中验证 `sudo` 可用后才关闭 root SSH，再用最终配置建立新连接确认。它要求用户已有标准 sudo 管理授权，可先用 `[7]` 授予。
 - 该方案的每次新 sudo 提权调用都重新验证账户密码和 TOTP，`timestamp_timeout=0` 关闭缓存。已打开的 root shell、root 权限程序和 vhm 菜单内的操作不会逐条重新认证；需要每条命令都受控时，还需单独设计 sudo 命令授权范围。
 - 使用 `libpam-google-authenticator`，支持 Google Authenticator、Microsoft Authenticator、2FAS 等任意 TOTP 验证器。
 - 不使用 `nullok`：没有绑定动态口令就无法登录，不留「没绑定就跳过」的后门。
 - 绑定时在终端显示二维码（同时给出可手动输入的密钥和 `otpauth://` 链接），先校验一次动态口令，再显示 5 个一次性应急码。
-- `[07]` 按用户显示二维码、重新绑定或查看应急码。普通模式可关闭 2FA 并切换为密钥登录；管理员方案通过 `[25]` 回滚整次迁移来退出，避免遗留无法登录或提权的配置。
+- `[07]` 按用户显示二维码、重新绑定或查看应急码。普通模式可关闭 2FA 并切换为密钥登录；管理员方案和唯一 SSH 用户方案通过 `[25]` 回滚整次迁移来退出，唯一入口生效时不能单独移除必需的认证项。
 - 普通管理员的 SSH 与 sudo 共用其独立的 TOTP 绑定，保留验证码防重放；登录后紧接 sudo 时，请等验证器的下一组验证码。公钥和种子由 root 集中管理，不复用 root 的种子。
 - 自动配置只接受可确认的 Debian / Ubuntu PAM 和 SSH 配置；自定义 Match、复杂 sudoers、NOPASSWD 或外部授权源会被拒绝，并提示人工审核。1Panel 网页终端须支持所选认证组合，容器终端不受影响。
 
@@ -176,14 +177,14 @@ sudo bash ./run.sh
 
 - 每次修改前保存涉及的原文件、权限和属主，记录在 `/var/lib/vaultwarden-hardening/changes/`。
 - `[25]` 列出最近 30 条变更和占用空间，可按条回滚；回滚后自动重新加载 SSH、Fail2Ban、内核参数、1Panel 面板设置、防火墙规则或重启 Vaultwarden。
-- 可删除指定记录（支持 `3 5 8-12` 这样的多选和范围）、一键删除已回滚的记录，或只保留最近 N 条。
-- 自动清理：保留最近 50 条以及 90 天内的全部记录，更早的在下次修改时自动删除。防锁死保护中的记录不会被删除。
+- 可删除指定记录（支持 `3 5 8-12` 这样的多选和范围）、一键删除已回滚的记录，或只保留最近 N 条。活动的普通管理员、关闭 root SSH 与唯一 SSH 用户迁移记录受保护，须先整笔回滚才能删除。
+- 自动清理：保留最近 50 条以及 90 天内的全部记录，更早的在下次修改时自动删除。防锁死保护中的记录及活动的普通管理员、关闭 root SSH、唯一 SSH 用户迁移记录不会被删除。
 - 修改操作互斥，同时只能有一个在运行；冲突时以退出码 `75` 明确跳过。
 
 ### 全局快捷命令
 
 - 每次通过 `sudo bash ./run.sh` 启动时，都会自动安装或修复 `/usr/local/bin/vhm`。
-- 之后在任意目录执行 `sudo vhm` 即可进入菜单。
+- 之后在任意目录执行 `sudo vhm` 即可进入菜单；无 sudo 的登录用户先用 `su - root` 切换，再执行 `vhm`。
 - 启动菜单时，vhm 默认检查官方仓库的 `main` 分支。发现可更新的源码时，先显示当前版本、目标版本及目标提交新增的更新日志；没有新增日志时显示提交摘要。输入 `yes` 才更新并重新加载菜单，未确认时保留当前源码。
 - `/etc/vaultwarden-hardening.conf` 中的 `AUTO_UPDATE="notify"`（默认）在启动时检查并询问，旧值 `"apply"` 也按 `notify` 处理。`AUTO_UPDATE="off"` 只跳过启动检查，仍可在 `[27]` 手动检查、预览并确认。本地已跟踪文件有改动、当前不在 `main` 或网络不可用时会保留当前版本。
 - 从 v0.5.0 升级时，只有明确设置了 `AUTO_UPDATE="apply"` 才需要在启动前改成 `"notify"`，让这次升级也先询问。没有配置文件时直接使用默认设置。
@@ -207,7 +208,7 @@ sudo bash ./run.sh
 
 ## 命令行
 
-`sudo vhm` 进入交互菜单。只读子命令：`checkup`、`ports`、`ssh-status`、`vw-status`、`vw-users`、`changes`、`diagnose`、`deps`、`version`；`rollback <变更ID>` 回滚一条变更。修改操作只在菜单中提供。
+`sudo vhm` 进入交互菜单；无 sudo 的登录用户先用 `su - root` 切换，再执行 `vhm`。只读子命令：`checkup`、`ports`、`ssh-status`、`vw-status`、`vw-users`、`changes`、`diagnose`、`deps`、`version`；`rollback <变更ID>` 回滚一条变更。修改操作只在菜单中提供。
 
 退出码：`0` 成功 · `1` 失败或取消 · `2` 实例无法确定 · `75` 另一个修改操作正在运行。
 
@@ -217,7 +218,7 @@ sudo bash ./run.sh
 
 **为什么 root 选「密钥 + TOTP」后 `PermitRootLogin` 是 `yes`？** OpenSSH 的 `prohibit-password` 也会禁止 root 通过键盘交互输入动态口令。这个模式用 `AuthenticationMethods` 强制先过密钥、再过 TOTP，并关闭 SSH 密码认证。切回 root 的纯密钥模式会使用 `prohibit-password`；给普通用户设置 TOTP 不会改变 root 的登录规则。
 
-**`[7]` 提示检测到 sudo-rs，或无法确认 PAM？** 授权被预检拒绝时，请保留 root 会话，核对当前的 sudo 实现和普通用户已有的权限。`[8]` 需要能独立确认已有的 sudo 管理权限。排查步骤见[使用手册](docs/使用手册.md#46-授予-sudo-与关闭-root-ssh)。
+**`[7]` 提示检测到 sudo-rs，或无法确认 PAM？** 授权被预检拒绝时，请保留 root 会话，核对当前的 sudo 实现和普通用户已有的权限。`[8]` 需要能独立确认已有的 sudo 管理权限。如果希望登录用户没有 sudo、通过 `su - root` 管理，可使用 `[9]`；它仍须确认登录用户没有 sudo 授权并通过标准 `su` PAM 检查，但 root 目标不依赖经典 sudo 的 PAM 预检。排查步骤见[使用手册](docs/使用手册.md#46-授予-sudo-与关闭-root-ssh)。
 
 **1Panel「SSH 管理」显示的值和实际不一致？** `[06]` 按用户设置 SSH 登录方式，面板显示的全局值不一定适用于某个用户。通过 `[03]` 查看已配置的账号和对应模式，修改后再用新连接验证。
 
