@@ -66,13 +66,14 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
       - name: Real systemd rollback lifecycle
         run: |
-          work=$(sudo mktemp -d /opt/vhm-ci.XXXXXX)
+          work=$(sudo mktemp -d /var/lib/vhm-ci.XXXXXX)
           sudo bash -euc '
             source=$1
             work=$2
             cp -a "$source/." "$work/"
             chown -R root:root "$work"
             chmod -R go-w "$work"
+            stat -c "%u %a %n" / /opt /var /var/lib "$work"
             cd "$work"
             VHM_SYSTEMD_INTEGRATION=1 bash tests/integration/systemd-guard.sh runtime "$work/state"
           ' -- "$GITHUB_WORKSPACE" "$work"

@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
-[[ ${VHM_SYSTEMD_INTEGRATION:-0} == 1 && $EUID == 0 && -d /run/systemd/system ]] || exit 1
+[[ ${VHM_SYSTEMD_INTEGRATION:-0} == 1 && $EUID == 0 && -d /run/systemd/system ]] || {
+  echo 'Systemd integration requires VHM_SYSTEMD_INTEGRATION=1, root and a running systemd host' >&2
+  exit 1
+}
 integration_phase=${1:-runtime}
 work=${2:-/var/lib/vhm-systemd-integration}
 export VHM_TEST_MODE=0
 # shellcheck source=scripts/lib/trust.sh
 source scripts/lib/trust.sh
-vh_path_trusted "$work" target || exit 1
+vh_path_trusted "$work" target || {
+  printf 'Untrusted integration directory or ancestor: %s\n' "$work" >&2
+  exit 1
+}
 case $integration_phase in
   runtime|prepare-reboot)
     [[ ! -e $work ]] || { echo 'Integration directory already exists' >&2; exit 1; }

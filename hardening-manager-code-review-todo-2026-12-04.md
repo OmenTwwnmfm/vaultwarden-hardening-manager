@@ -43,7 +43,7 @@ vbm 在 v1.6.3 的标准是 `vbm_source_trusted`：**每一个**被 source 的�
 
 - [x] CI 增加 Debian 12 / Ubuntu 22.04 的 root 与普通用户完整主回归矩阵
 - [x] CI 增加 Ubuntu 22.04 / 24.04 真实 systemd 运行期集成矩阵
-- [x] systemd CI 工作副本放在 `/opt` 下，避开 runner 所有的临时目录父链；容器副本显式设置属主，认证测试从隔离 fixture 加载
+- [x] systemd CI 工作副本放在 `/var/lib` 下，检查祖先目录权限，避开 runner 可写的父链；容器副本显式设置属主，认证测试从隔离 fixture 加载
 - [ ] 修复后 GitHub Actions 需在推送的更新提交上完整全绿，线下容器复跑不替代线上门禁
 
 ## P2：超时覆盖学 vbm v1.7.0 做一次系统排查
