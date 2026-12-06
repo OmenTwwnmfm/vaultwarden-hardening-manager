@@ -4,6 +4,9 @@
 
 ## [Unreleased]
 
+### Documentation
+- 更新 README 主菜单预览为 v0.7.0 实机截图，并同步菜单说明。
+
 ## [0.7.0] - 2026-12-06
 
 ### Added
