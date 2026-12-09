@@ -32,9 +32,14 @@ vw_version() {
 
 show_status() {
   need_instance
+  local VW_ENV_SNAPSHOT VW_ENV_SNAPSHOT_CONTAINER
+  vw_env_snapshot || return 1
   title "Vaultwarden 状态"
   local health
-  health=$(vh_docker inspect -f '{{.State.Status}}{{if .State.Health}} / {{.State.Health.Status}}{{end}}' "$VW_CONTAINER" 2>/dev/null)
+  health=$(vh_docker inspect -f '{{.State.Status}}{{if .State.Health}} / {{.State.Health.Status}}{{end}}' "$VW_CONTAINER" 2>/dev/null) || {
+    log_err '无法读取 Vaultwarden 容器状态（失败或超时）'
+    return 1
+  }
   printf '  %-16s %s\n' "容器" "$VW_CONTAINER（$health）"
   printf '  %-16s %s\n' "数据目录" "$VW_DATA_DIR"
   printf '  %-16s %s\n' "版本" "$(vw_version)"

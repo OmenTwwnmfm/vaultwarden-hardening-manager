@@ -1,26 +1,41 @@
 # shellcheck shell=bash
 
 vh_path_trusted() {
-  local path=$1 kind=${2:-file} metadata owner mode
-  [[ $path == /* && $path != *[[:cntrl:]]* && $path != *'/../'* && $path != */.. &&
-    $path != *'/./'* && $path != */. && $path != *'//'* && ( $path == / || $path != */ ) ]] || return 1
-  if [[ $kind == file ]]; then
-    [[ -f $path && ! -L $path ]] || return 1
-  fi
-  while :; do
-    [[ ! -L $path ]] || return 1
-    if [[ -e $path ]]; then
-      metadata=$(stat -c '%u %a' -- "$path") || return 1
-      read -r owner mode <<<"$metadata"
-      [[ $owner == 0 || ( ${VHM_TEST_MODE:-0} == 1 && $owner == "$EUID" ) ]] || return 1
-      (( (8#$mode & 8#022) == 0 )) || return 1
-    elif [[ $kind == file ]]; then
-      return 1
-    fi
-    [[ $path != / ]] || break
-    [[ ${VHM_TEST_MODE:-0} != 1 || $kind != file ]] || break
-    path=$(dirname -- "$path")
+  vh_paths_trusted "${2:-file}" "$1"
+}
+
+vh_paths_trusted() {
+  local kind=$1 path metadata owner mode count=0
+  shift
+  local paths=()
+  local -A seen=()
+  for path in "$@"; do
+    [[ $path == /* && $path != *[[:cntrl:]]* && $path != *'/../'* && $path != */.. &&
+      $path != *'/./'* && $path != */. && $path != *'//'* && ( $path == / || $path != */ ) ]] || return 1
+    [[ $kind != file || ( -f $path && ! -L $path ) ]] || return 1
+    while :; do
+      [[ -z ${seen[$path]:-} ]] || break
+      seen[$path]=1
+      [[ ! -L $path ]] || return 1
+      if [[ -e $path ]]; then
+        paths+=("$path")
+      elif [[ $kind == file ]]; then
+        return 1
+      fi
+      [[ $path != / ]] || break
+      [[ ${VHM_TEST_MODE:-0} != 1 || $kind != file ]] || break
+      path=${path%/*}
+      [[ -n $path ]] || path=/
+    done
   done
+  ((${#paths[@]})) || return 0
+  metadata=$(stat -c '%u %a' -- "${paths[@]}") || return 1
+  while read -r owner mode; do
+    [[ $owner == 0 || ( ${VHM_TEST_MODE:-0} == 1 && $owner == "$EUID" ) ]] || return 1
+    [[ $mode =~ ^[0-7]{3,4}$ ]] && (( (8#$mode & 8#022) == 0 )) || return 1
+    count=$((count + 1))
+  done <<<"$metadata"
+  ((count == ${#paths[@]}))
 }
 
 vh_validate_environment() {

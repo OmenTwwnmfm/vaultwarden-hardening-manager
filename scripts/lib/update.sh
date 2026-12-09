@@ -56,7 +56,8 @@ source_worktree_ok() {
 # 本地提交都已包含在远端（只快进，不合并）。抓取限时 30 秒且禁止交互式输入凭据。
 source_check() {
   UPD_ROOT="" UPD_BEFORE="" UPD_TARGET=""
-  local root before target
+  local root before target budget=${1:-30}
+  [[ $budget =~ ^[1-9][0-9]*$ ]] || return 1
   command -v git >/dev/null 2>&1 || { log_warn "未安装 git，无法检查更新"; return 1; }
   root=$(source_root) || return 1
   [[ $(git -C "$root" rev-parse --is-inside-work-tree 2>/dev/null) == true ]] || { log_warn "$root 不是 git 工作区，无法检查更新"; return 1; }
@@ -64,7 +65,7 @@ source_check() {
   source_worktree_ok "$root" || return 1
   before=$(git -C "$root" rev-parse --verify HEAD) || return 1
   if ! GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes" \
-    timeout 30 git -C "$root" fetch --quiet --no-tags origin main </dev/null 2>/dev/null; then
+    timeout --kill-after=1 "$budget" git -C "$root" fetch --quiet --no-tags origin main </dev/null 2>/dev/null; then
     log_warn "暂时无法连接 GitHub，继续使用本地 v$VH_VERSION"
     return 1
   fi

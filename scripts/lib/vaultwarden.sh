@@ -70,14 +70,21 @@ load_instance() {
   elif [[ ! -d "$VW_DATA_DIR" ]]; then
     log_err "已确认的数据目录 $VW_DATA_DIR 不存在，停止"
     return 2
-  elif [[ -z "$VW_CONTAINER" ]] || ! vh_docker inspect "$VW_CONTAINER" >/dev/null 2>&1; then
-    # 1Panel 重建应用后容器名可能变化：按数据目录重新匹配
+  elif [[ -z "$VW_CONTAINER" ]]; then
     detect_instance "$VW_DATA_DIR" || return $?
   else
     # 已保存的配对也要复检挂载关系：容器名可能被其他应用复用，
     # 若它没有把该目录挂载为 /data，按数据目录重新识别而不是直接信任。
-    local mounted
-    mounted=$(vh_docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$VW_CONTAINER" 2>/dev/null) || return 2
+    local mounted status=0
+    mounted=$(vh_docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$VW_CONTAINER" 2>/dev/null) || status=$?
+    if ((status != 0)); then
+      if [[ $status == 124 || $status == 137 ]]; then
+        log_err '检查 Vaultwarden 容器超时，请检查 Docker 服务后重试'
+        return 2
+      fi
+      detect_instance "$VW_DATA_DIR" || return $?
+      return 0
+    fi
     if [[ "$mounted" != "$VW_DATA_DIR" ]]; then
       log_warn "已保存的容器 $VW_CONTAINER 未把 $VW_DATA_DIR 挂载为 /data，按数据目录重新识别"
       detect_instance "$VW_DATA_DIR" || return $?
@@ -85,9 +92,23 @@ load_instance() {
   fi
 }
 
+vw_env_snapshot() {
+  VW_ENV_SNAPSHOT_CONTAINER=''
+  VW_ENV_SNAPSHOT=$(vh_docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$VW_CONTAINER" 2>/dev/null) || {
+    log_err '无法读取 Vaultwarden 容器配置（失败或超时）'
+    return 1
+  }
+  VW_ENV_SNAPSHOT_CONTAINER=$VW_CONTAINER
+}
+
 vw_env() { # 读取容器环境变量（只读）
-  vh_docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$VW_CONTAINER" 2>/dev/null |
-    sed -nE "s/^$1=(.*)$/\1/p" | tail -n1
+  local environment
+  if [[ ${VW_ENV_SNAPSHOT_CONTAINER:-} == "$VW_CONTAINER" && ${VW_ENV_SNAPSHOT+x} ]]; then
+    environment=$VW_ENV_SNAPSHOT
+  else
+    environment=$(vh_docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$VW_CONTAINER" 2>/dev/null) || return $?
+  fi
+  sed -nE "s/^$1=(.*)$/\1/p" <<<"$environment" | tail -n1
 }
 
 vw_cfg() { # 读取 /data/config.json 键（/admin 保存的设置，优先于环境变量）
@@ -137,21 +158,29 @@ vw_admin_state() {
 }
 
 vw_health_wait() { # 最多等待 120 秒，直到容器 healthy（无健康检查时执行 /healthcheck.sh）
-  local st deadline=$((SECONDS + 120)) remaining
+  local st deadline=$((SECONDS + 120)) remaining status
   while ((SECONDS < deadline)); do
     remaining=$((deadline - SECONDS))
-    ((remaining <= 30)) || remaining=30
-    st=$(vh_bounded "$remaining" docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$VW_CONTAINER" 2>/dev/null || true)
+    ((remaining <= 10)) || remaining=10
+    st=$(vh_bounded "$remaining" docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$VW_CONTAINER" 2>/dev/null) || return 1
     case $st in
       healthy) return 0 ;;
       running)
         remaining=$((deadline - SECONDS))
         ((remaining > 0)) || break
         ((remaining <= 30)) || remaining=30
-        vh_bounded "$remaining" docker exec "$VW_CONTAINER" /healthcheck.sh >/dev/null 2>&1 && return 0
+        if vh_bounded "$remaining" docker exec "$VW_CONTAINER" /healthcheck.sh >/dev/null 2>&1; then
+          return 0
+        else
+          status=$?
+          [[ $status != 124 && $status != 137 ]] || return 1
+        fi
         ;;
     esac
-    sleep 2
+    remaining=$((deadline - SECONDS))
+    ((remaining > 0)) || break
+    ((remaining <= 2)) || remaining=2
+    sleep "$remaining"
   done
   return 1
 }

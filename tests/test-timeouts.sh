@@ -48,7 +48,14 @@ SH
 chmod 755 "$test_dir/bin/timeout"
 hash -r
 detect_instance >/dev/null 2>&1 && fail 'Docker failure ignored'
-grep -Fq -- '--kill-after=5 30 docker ps' "$VH_TEST_TIMEOUT_LOG" || fail 'Docker enumeration unbounded'
+grep -Fq -- '--kill-after=5 10 docker ps' "$VH_TEST_TIMEOUT_LOG" || fail 'Docker enumeration unbounded'
+vh_docker inspect fixture >/dev/null 2>&1 && fail 'Docker inspection failure ignored'
+grep -Fq -- '--kill-after=5 10 docker inspect fixture' "$VH_TEST_TIMEOUT_LOG" || fail 'Docker inspection unbounded'
+VW_CONTAINER=fixture
+vw_restart_check >/dev/null 2>&1 && fail 'Docker restart failure ignored'
+grep -Fq -- '--kill-after=5 120 docker restart fixture' "$VH_TEST_TIMEOUT_LOG" || fail 'Docker restart unbounded'
+vw_health_wait >/dev/null 2>&1 && fail 'Docker health probe failure ignored'
+grep -Fq -- '--kill-after=5 10 docker inspect -f' "$VH_TEST_TIMEOUT_LOG" || fail 'Docker health inspection unbounded'
 vh_systemctl restart fixture >/dev/null 2>&1 && fail 'systemctl failure ignored'
 grep -Fq -- '--kill-after=5 60 systemctl restart' "$VH_TEST_TIMEOUT_LOG" || fail 'systemctl unbounded'
 grep -Fq -- '--property=TimeoutStartSec=600' scripts/lib/changes.sh || fail 'rollback execution unbounded'

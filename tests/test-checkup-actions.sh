@@ -55,6 +55,7 @@ getent() { :; }
 apt-config() { echo 'APT::Periodic::Unattended-Upgrade "1";'; }
 sysctl() { if [[ -f $CHECKUP_TEST_DIR/sysctl.done ]]; then echo 1; else echo 0; fi; }
 load_instance() { VW_CONTAINER=fixture; VW_DATA_DIR="$CHECKUP_TEST_DIR/data"; }
+vw_env_snapshot() { :; }
 vw_eff() {
   case $1 in
     signups_allowed) if [[ -f $CHECKUP_TEST_DIR/signups-off.done ]]; then echo false; else echo true; fi ;;

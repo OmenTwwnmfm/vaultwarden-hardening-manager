@@ -10,7 +10,7 @@
 ![Panel](https://img.shields.io/badge/panel-1Panel-1677ff)
 ![SSH](https://img.shields.io/badge/ssh-password%20%7C%20key%20%7C%20TOTP-16a34a)
 ![Protection](https://img.shields.io/badge/protection-Fail2Ban-dc2626)
-![Version](https://img.shields.io/badge/version-0.7.0-blue)
+![Version](https://img.shields.io/badge/version-0.7.1-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/actions/workflows/ci.yml/badge.svg)
 
@@ -26,7 +26,7 @@
 
 1Panel 继续负责部署、HTTPS 证书和反向代理；`vhm` 负责安全加固和 Vaultwarden 应用设置；兄弟项目 [vaultwarden-backup-manager](https://github.com/OmenTwwnmfm/vaultwarden-backup-manager)（`vbm`）负责备份与恢复。修改 Vaultwarden 前，`vhm` 只会提醒你前往 `vbm` 手动备份，不会自动调用备份任务。
 
-**当前版本：[`v0.7.0`](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/releases/tag/v0.7.0)。** 启动和 `[27]` 检查源码更新时，先显示当前版本、目标版本和更新内容；输入 `yes` 才更新，输入 `0` 取消。历次变更见[更新日志](CHANGELOG.md)。
+**当前版本：`v0.7.1`。** 改善管理台启动性能，并缩短 Docker 查询失败时的等待。启动和 `[27]` 检查源码更新时，先显示当前版本、目标版本和更新内容；输入 `yes` 才更新，输入 `0` 取消。历次变更见[更新日志](CHANGELOG.md)。
 
 ## 快速开始
 
@@ -186,6 +186,8 @@ sudo bash ./run.sh
 - 每次通过 `sudo bash ./run.sh` 启动时，都会自动安装或修复 `/usr/local/bin/vhm`。
 - 之后在任意目录执行 `sudo vhm` 即可进入菜单；无 sudo 的登录用户先用 `su - root` 切换，再执行 `vhm`。
 - 启动菜单时，vhm 默认检查官方仓库的 `main` 分支。发现可更新的源码时，先显示当前版本、目标版本及目标提交新增的更新日志；没有新增日志时显示提交摘要。输入 `yes` 才更新并重新加载菜单，未确认时保留当前源码。
+- 启动时的 GitHub 抓取最多等待 3 秒；`[27]` 手动检查最多等待 30 秒，命令到期后各有 1 秒退出宽限。网络不可用时直接继续使用本地源码。
+- 启动时批量检查脚本和全部目录祖先的属主、权限与符号链接，保留完整信任校验。顶部状态在本次渲染中复用 SSH 生效值和容器环境，退出函数后即丢弃，下次刷新重新查询；修改和回滚仍独立复核实际配置。
 - `/etc/vaultwarden-hardening.conf` 中的 `AUTO_UPDATE="notify"`（默认）在启动时检查并询问，旧值 `"apply"` 也按 `notify` 处理。`AUTO_UPDATE="off"` 只跳过启动检查，仍可在 `[27]` 手动检查、预览并确认。本地已跟踪文件有改动、当前不在 `main` 或网络不可用时会保留当前版本。
 - 从 v0.5.0 升级时，只有明确设置了 `AUTO_UPDATE="apply"` 才需要在启动前改成 `"notify"`，让这次升级也先询问。没有配置文件时直接使用默认设置。
 - `vhm` 指向当初克隆的项目目录。移动项目目录后，在新位置重新运行一次 `sudo bash ./run.sh`，进入菜单时会自动把 vhm 的 systemd 单元改到新位置。

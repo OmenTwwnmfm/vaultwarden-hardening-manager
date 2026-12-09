@@ -12,9 +12,6 @@ while :; do
 done
 # shellcheck source=scripts/vh-ssh.sh
 source "$VH_DIR/vh-ssh.sh"
-vh_path_trusted "$VH_DIR/lib/access-su.sh" || exit 1
-# shellcheck source=scripts/lib/access-su.sh
-source "$VH_DIR/lib/access-su.sh"
 
 ACCESS_PASSWD_FILE=${ACCESS_PASSWD_FILE:-/etc/passwd}
 ACCESS_SHELLS_FILE=${ACCESS_SHELLS_FILE:-/etc/shells}
@@ -562,89 +559,6 @@ access_disable_root_menu() (
   log_ok "root SSH 已关闭；$user 的新 SSH 连接和 sudo 已验证。可在 [25] 回滚。"
 )
 
-access_su_cutover() (
-  exec 7>"$CHG_DIR/.lock" && flock -w 5 7 || return 1
-  [[ $(cat "$CHG_DIR/status") == pending ]] && ((SECONDS < $2)) || return 1
-  access_su_unprivileged "$ACCESS_USER" && access_su_target_check "$ACCESS_USER" "$1" &&
-    access_single_apply "$ACCESS_USER" && access_single_expect "$ACCESS_USER" && ssh_reload
-)
-
-access_su_setup() (
-  local user=$1 target=${2:-} temp_dir keytmp='' newga='' path original_root root_now setting before after ACCESS_DEADLINE
-  if access_active || access_single_user >/dev/null 2>&1; then
-    log_err '已有活动的普通管理员或唯一 SSH 用户方案，请先在 [25] 回滚原迁移。'
-    return 1
-  fi
-  access_set_user "$user" && access_su_unprivileged "$user" || return 1
-  access_has_password "$user" || { log_err "$user 尚无可用账户密码，请先通过 [5] 设置密码"; return 1; }
-  title '普通用户 SSH 三因素登录；通过 su 切换管理员'
-  if [[ -z $target ]]; then
-    while :; do
-      read_user_input '提权目标账户（root 或已有 sudo 权限的管理员，默认 root）: ' target || return "$(_ssh_input_status "$?" 0)"
-      target=${target:-root}
-      if access_su_target_check "$user" "$target"; then break; fi
-      [[ ${VH_MENU_MODE:-0} == 1 ]] || return 1
-    done
-  else
-    access_su_target_check "$user" "$target" || return 1
-  fi
-  ga_install && access_ssh_preflight "$user" && access_single_preflight "$user" || return "$?"
-  time_synced || { log_err '先确认系统时间已同步，再启用 TOTP'; return 1; }
-  for path in "$ACCESS_KEY_FILE" "$ACCESS_GA_FILE"; do access_safe_path "$path" || return 1; done
-  temp_dir=$(mktemp -d) || return 1
-  trap 'rm -rf -- "$temp_dir"' EXIT
-  if [[ ! -s $ACCESS_KEY_FILE ]]; then
-    keytmp="$temp_dir/authorized_keys"
-    access_read_public_key "$user" "$keytmp" || return "$?"
-  else
-    ssh-keygen -lf "$ACCESS_KEY_FILE" || { log_err '已有受管公钥无效，请先人工核对'; return 1; }
-  fi
-  if [[ ! -f $ACCESS_GA_FILE ]]; then
-    local GA_FILE="$temp_dir/totp" GA_ACCOUNT="$user"
-    newga=$(ga_bind_new) || return "$?"
-  fi
-  echo "SSH 仅允许 $user：密钥 + 该用户账户密码 + TOTP。不会授予 sudo。"
-  echo "登录后使用 su - $target，输入 $target 的账户密码。已有 sudo、su 和 common-auth 配置保留。"
-  echo '先保留原 SSH 入口；新连接通过 SSH 和 su 验证后，才限制入口并关闭 root SSH。'
-  echo '限制生效后，其他账户的 SSH、SFTP 和依赖 SSH 的任务均不能新建连接；现有会话保留。'
-  echo '两个阶段均须建立新连接并完成提权验证；取消、超时或保护期重启自动回滚。'
-  VH_ASSUME_YES=0 confirm_yes '已打开 VPS 应急控制台并保留当前窗口，开始迁移？' || return "$(_ssh_input_status "$?" 0)"
-  access_su_unprivileged "$user" && access_su_target_check "$user" "$target" || return 1
-  original_root=$(sshd_eff_for root) || return 1
-  change_begin "仅 $user 可 SSH 三因素登录；无 sudo；su 到 $target；关闭其他 SSH 入口" sshd || return 1
-  if ! { access_profile_track "$user" && change_track "$ACCESS_KEY_FILE" && change_track "$ACCESS_GA_FILE" &&
-    printf 'su\n' >"$CHG_DIR/access-kind" && printf '%s\n' "$target" >"$CHG_DIR/access-target" &&
-    { [[ $target == root ]] || access_record_admin_dependency "$target"; }; }; then
-    change_status rolled_back
-    log_err '无法完整保存配置，未开始迁移'
-    return 1
-  fi
-  ACCESS_DEADLINE=$((SECONDS + GUARD_SECONDS))
-  guard_start || return 1
-  if ! (
-    exec 7>"$CHG_DIR/.lock" && flock -w 5 7 || exit 1
-    [[ $(cat "$CHG_DIR/status") == pending ]] && ((SECONDS < ACCESS_DEADLINE)) || exit 1
-    install -d -o root -g root -m 755 "$ACCESS_KEYS_DIR" &&
-      install -d -o root -g root -m 700 "$ACCESS_SECRETS_DIR" "$ACCESS_SECRETS_DIR/$user" &&
-      { [[ -z $keytmp ]] || install -o root -g root -m 644 "$keytmp" "$ACCESS_KEY_FILE"; } &&
-      { [[ -z $newga ]] || install -o root -g root -m 600 "$newga" "$ACCESS_GA_FILE"; } &&
-      access_ssh_apply "$user" && access_ssh_expect "$user"
-  ); then guard_abort; return 1; fi
-  root_now=$(sshd_eff_for root) || { guard_abort; return 1; }
-  for setting in authenticationmethods passwordauthentication pubkeyauthentication kbdinteractiveauthentication permitrootlogin allowusers denyusers; do
-    before=$(awk -v key="$setting" '$1 == key { $1=""; sub(/^ /, ""); print }' <<<"$original_root")
-    after=$(awk -v key="$setting" '$1 == key { $1=""; sub(/^ /, ""); print }' <<<"$root_now")
-    [[ $before == "$after" ]] || { log_err '第一阶段改变了 root 的 SSH 入口，正在回滚'; guard_abort; return 1; }
-  done
-  if ssh_reload && access_wait_verify login su && access_su_cutover "$target" "$ACCESS_DEADLINE" && access_wait_verify final su; then :; else
-    local rc=$?
-    guard_abort
-    return "$rc"
-  fi
-  guard_confirm || return 1
-  log_ok "仅 $user 可通过 SSH 三因素登录；该用户无 sudo；可使用目标密码 su - $target。恢复入口请在 [25] 回滚。"
-)
-
 access_setup() (
   local user=${1:-} keytmp newga temp_dir original_root ACCESS_DEADLINE
   if access_single_user >/dev/null 2>&1; then
@@ -769,6 +683,10 @@ access_tfa_manage_step() (
       ;;
   esac
 )
+
+vh_path_trusted "$VH_DIR/lib/access-su.sh" || exit 1
+# shellcheck source=scripts/lib/access-su.sh
+source "$VH_DIR/lib/access-su.sh"
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   case ${1:-setup} in

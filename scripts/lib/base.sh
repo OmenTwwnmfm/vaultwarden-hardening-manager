@@ -30,7 +30,11 @@ vh_bounded() {
   fi
 }
 
-vh_docker() { vh_bounded 30 docker "$@"; }
+vh_docker() {
+  local seconds=30
+  case ${1:-} in ps | inspect | version) seconds=10 ;; esac
+  vh_bounded "$seconds" docker "$@"
+}
 vh_systemctl() { SYSTEMD_PAGER='cat' vh_bounded 60 systemctl "$@"; }
 
 # 各脚本都开启了 pipefail。「命令 | grep -q」中 grep 找到匹配会提前退出，前面的命令若还在输出就会收到

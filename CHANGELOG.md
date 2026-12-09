@@ -4,6 +4,27 @@
 
 ## [Unreleased]
 
+### Maintenance
+- 自查约束：`scripts/vh-access.sh` 不超过 v0.7.0 的 782 行；新增 `su` 逻辑放入 `scripts/lib/access-su.sh`。
+
+## [0.7.1] - 2026-12-09
+
+### Fixed
+- 管理台公共加载批量检查模块和目录祖先，减少重复的 `stat` 与路径处理进程，同时保留 root 属主、不可写权限和无符号链接校验。
+- 菜单顶部每次渲染只读取一次 SSH 生效值和容器环境；Vaultwarden 状态与体检在各自函数内复用环境快照，后续刷新和修改重新查询。
+- Docker 的 `ps`、`inspect`、`version` 查询限制为 10 秒；已保存实例只检查一次挂载，超时直接返回，重建后仍按数据目录重新识别。状态与体检查询失败时明确提示无法判断，不再逐字段重复等待或把失败显示成默认值。
+- Vaultwarden 健康检查遇 Docker 查询失败或超时立即返回，正常等待仍受 120 秒总预算约束；容器重启保留独立的 120 秒时限。
+- 启动时检查源码更新的抓取时限缩短为 3 秒，连接失败直接进入本地菜单；`[27]` 手动检查保留 30 秒时限。
+- 体检展示当前 SSH 用户的 `AllowUsers`、`AllowGroups` 与 `AllowTcpForwarding` 生效值，补齐登录限制与转发基线。
+
+### Changed
+- 将唯一 SSH 用户方案的 `su` 设置与切换流程迁入 `scripts/lib/access-su.sh`，`scripts/vh-access.sh` 从 782 行减至 700 行；调用入口、保护截止时间和两阶段验证保持不变。
+- 移除仓库中的两份历史验收报告及其引用，不再生成或上传此类报告；保留集成测试脚本和功能文档。
+- 维护者启用专用 SSH 签名，公布公钥与独立指纹核对位置，并说明如何安装受信任验证文件和启用 `UPDATE_REQUIRE_SIGNED=1`。
+
+### Tests
+- 增加 Docker 查询预算、环境快照作用域、容器重建识别、健康查询失败及 `su` 保护期和状态守卫的回归用例。
+
 ### Documentation
 - 更新 README 主菜单预览为 v0.7.0 实机截图，并同步菜单说明。
 
@@ -29,9 +50,9 @@
 
 ### Verification
 - 2026-12-06，提交 `14f7c6e` 的 [GitHub Actions 运行 47642759111](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/actions/runs/47642759111) 全部 9 项通过：四组完整主回归、两组真实 SSH/PAM/su/sudo 认证、两组真实 systemd 运行期回滚，以及 ShellCheck、语法、主回归、完整 Git 历史 gitleaks 所在的 `lint-test`。维护者签名提交与可信公钥分发仍待实施。
-- 2026-12-06 新增三因素 SSH 与 `su` 方案完成本地代码审查及独立复审：78 个 Shell 文件通过 ShellCheck 0.11.0；Debian 12 / Ubuntu 24.04 各以 root 和普通用户运行 42 个主回归文件，完整真实认证矩阵均通过，最终任务退出 0。测试机验收收尾时，90 个非 Markdown 文件与已测试清单一致；宿主 Vaultwarden healthy、本机 HTTP 200。认证测试在隔离容器中进行，未迁移宿主 SSH 入口、未另做整机重启，详见[验收记录](docs/三因素SSH与su验收-2026-12-06.md)。
+- 2026-12-06 的三因素 SSH 与 `su` 方案完成历史代码审查、主回归及隔离认证集成；当时未迁移宿主 SSH 入口、未另做整机重启，结果不代表后续版本已完成重启验证。
 - 2026-12-05 最终副本通过用户手动真实重启验收：未确认变更自动回滚、已确认变更保留，完整核验脚本退出 0；Docker、1Panel 和 SSH 自动启动，原 Vaultwarden healthy、本机 HTTP 200，业务网络 ID 保留。此历史验收不包含本轮新增的 `su` 方案。
-- 2026-12-05 副本的 76 个 Shell 文件逐文件 ShellCheck、41 个主回归测试文件及 Debian 12 / Ubuntu 24.04 真实认证集成通过；当时线上 CI 与维护者签名发布链尚未完成，后续线上补验见整改记录。
+- 2026-12-05 副本的 76 个 Shell 文件逐文件 ShellCheck、41 个主回归测试文件及 Debian 12 / Ubuntu 24.04 真实认证集成通过；当时线上 CI 与维护者签名发布链尚未完成，后续线上 CI 结果见本版本首条记录。
 
 ## [0.6.3] - 2026-12-05
 
@@ -43,7 +64,7 @@
 
 ### Tests
 - 隔离测试显式使用 `VHM_TEST_MODE=1`，增加不可信文件、路径覆盖及命令超时回归；CI 增加 Debian 12 / Ubuntu 22.04 的 root 与普通用户完整回归矩阵。
-- 增加显式启用的真实 systemd 与独立 Vaultwarden 容器集成脚本；实测环境、重启验收证据及剩余边界见 `docs/整改与测试记录-2026-12-05.md`。
+- 增加显式启用的真实 systemd 与独立 Vaultwarden 容器集成脚本。
 - 补充真实 Git SSH 签名的可信、缺失公钥、不可信及未签名校验；脱敏对抗样本改为运行时生成，源码目录 gitleaks 扫描通过。
 
 ### Verification

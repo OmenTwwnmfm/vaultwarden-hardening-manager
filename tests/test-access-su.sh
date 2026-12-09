@@ -243,6 +243,37 @@ record_id=20261206-120000-12345
   done
 ) || exit 1
 
+(
+  CHG_DIR="$test_dir/cutover" ACCESS_USER=loginuser
+  mkdir -p "$CHG_DIR"
+  access_su_unprivileged() { printf 'user-check\n' >>"$trace"; [[ ${deny_user:-0} == 0 ]]; }
+  access_su_target_check() { printf 'target-check\n' >>"$trace"; [[ ${deny_target:-0} == 0 ]]; }
+  access_single_apply() { printf 'apply\n' >>"$trace"; }
+  access_single_expect() { printf 'verify\n' >>"$trace"; }
+  ssh_reload() { printf 'reload\n' >>"$trace"; }
+  for state in rolled_back confirmed rollback_failed; do
+    printf '%s\n' "$state" >"$CHG_DIR/status"
+    : >"$trace"
+    access_su_cutover root "$((SECONDS + 60))" && fail "ended migration resumed SSH cutover: $state"
+    [[ ! -s $trace ]] || fail 'ended migration continued to mutation or authentication checks'
+  done
+  printf 'pending\n' >"$CHG_DIR/status"
+  : >"$trace"
+  access_su_cutover root "$SECONDS" && fail 'expired migration resumed SSH cutover'
+  [[ ! -s $trace ]] || fail 'expired migration continued to mutation or authentication checks'
+  for denied in user target; do
+    deny_user=0 deny_target=0
+    if [[ $denied == user ]]; then deny_user=1; else deny_target=1; fi
+    : >"$trace"
+    access_su_cutover root "$((SECONDS + 60))" && fail "lost $denied authorization accepted at SSH cutover"
+    grep -Eq '^(apply|verify|reload)$' "$trace" && fail 'SSH cutover mutated configuration after authorization changed'
+  done
+  deny_user=0 deny_target=0
+  : >"$trace"
+  access_su_cutover root "$((SECONDS + 60))" || fail 'valid pending SSH cutover refused'
+  [[ $(<"$trace") == $'user-check\ntarget-check\napply\nverify\nreload' ]] || fail 'SSH cutover skipped its fresh authorization and effective-state checks'
+) || exit 1
+
 record_dir="$VH_CHANGES/$record_id"
 mkdir -p "$record_dir"
 printf 'su\n' >"$record_dir/access-kind"

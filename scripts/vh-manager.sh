@@ -122,41 +122,42 @@ auto_update_source() { # 每次启动菜单时按 AUTO_UPDATE 检查一次
   local rc=0
   [[ $(update_mode) == off ]] && return 0
   log_info "正在检查 GitHub 更新……"
-  source_check || rc=$?
+  source_check 3 || rc=$?
   if ((rc != VH_SOURCE_AVAILABLE)); then
-    ((rc == 0)) || sleep 2
     return 0
   fi
   rc=0
   offer_update || rc=$?
   case $rc in
-    0) sleep 2; restart_menu ;;
+    0) restart_menu ;;
     "$VH_EXIT_MENU") return 0 ;;
     "$VH_EXIT_INPUT_EOF") exit 0 ;;
   esac
   log_info "本次未更新；可随时在 [27] 检查更新，或在 $VH_CONF 中设置 AUTO_UPDATE=off 关闭启动检查"
-  sleep 2
 }
 
 # 状态面板：每项都容错，读不到就显示「未知」
 status_args() {
-  local port tfa pa pk f2b login_user vw="未识别" panel="未安装"
+  local port tfa pa pk f2b login_user ssh_view methods vw="未识别" panel="未安装"
+  local VW_ENV_SNAPSHOT VW_ENV_SNAPSHOT_CONTAINER
   if ! login_user=$(ssh_login_user); then
     login_user="未识别"
   elif [[ $login_user != root ]]; then
     login_user="普通用户 $login_user"
   fi
-  port=$(sshd_get port 2>/dev/null | paste -sd, -)
-  if tfa_enabled 2>/dev/null; then
+  ssh_view=$(sshd_view 2>/dev/null) || ssh_view=""
+  port=$(awk '$1 == "port" { print $2 }' <<<"$ssh_view" | paste -sd, -)
+  methods=$(awk '$1 == "authenticationmethods" { print $2 }' <<<"$ssh_view")
+  if [[ $methods == *keyboard-interactive* ]] && tfa_pam_on 2>/dev/null; then
     tfa="已启用"
   elif tfa_pam_nullok 2>/dev/null; then
     tfa="PAM 带 nullok"
   else
     tfa="未启用"
   fi
-  pa=$(sshd_get passwordauthentication 2>/dev/null)
+  pa=$(awk '$1 == "passwordauthentication" { print $2 }' <<<"$ssh_view")
   case $pa in yes) pa="开" ;; no) pa="关" ;; *) pa="未知" ;; esac
-  pk=$(sshd_get pubkeyauthentication 2>/dev/null)
+  pk=$(awk '$1 == "pubkeyauthentication" { print $2 }' <<<"$ssh_view")
   case $pk in yes) pk="开" ;; no) pk="关" ;; *) pk="未知" ;; esac
   if systemctl is-active --quiet fail2ban 2>/dev/null; then
     f2b="运行中（封禁 $(f2b_banned || echo ?)）"
@@ -170,7 +171,7 @@ status_args() {
     pp=$(panel_port_of "$(panel_url)")
     if panel_active; then panel="运行中 · 端口 ${pp:-?}"; else panel="未运行"; fi
   fi
-  if load_instance >/dev/null 2>&1; then
+  if load_instance >/dev/null 2>&1 && vw_env_snapshot >/dev/null 2>&1; then
     local sig adm
     sig=$(vw_eff signups_allowed SIGNUPS_ALLOWED true)
     [[ $sig == false ]] && sig="注册关" || sig="注册开"

@@ -121,7 +121,7 @@ check_docker() {
 # ---------- SSH ----------
 check_ssh() {
   title "SSH"
-  local eff root_eff user pa pk prl root_pa root_methods root_pam port mat lgt x11_x_user x11 pep
+  local eff root_eff user pa pk prl root_pa root_methods root_pam port mat lgt x11_x_user x11 pep allow_users allow_groups tcp_forwarding
   user=$(access_user) || user=root
   eff=$(sshd_view) || eff=""
   root_eff=$(sshd_eff_for root) || root_eff=""
@@ -135,6 +135,11 @@ check_ssh() {
     if [[ $port == 22 ]]; then chk warn "SSH 端口" "22（默认端口，扫描最多）" "可在 [05] 修改"; else chk ok "SSH 端口" "$port"; fi
     if [[ $pa == yes ]]; then chk bad "$user 的 SSH 密码认证" "已开启" "可在 [06] 选择密钥登录或增加动态口令"; else chk ok "$user 的 SSH 密码认证" "已关闭"; fi
     if [[ $pk == yes ]]; then chk ok "$user 的 SSH 公钥认证" "已开启"; else chk warn "$user 的 SSH 公钥认证" "已关闭" "可在 [06] 选择密钥登录"; fi
+    allow_users=$(awk '$1 == "allowusers" { $1=""; sub(/^ /, ""); print }' <<<"$eff" | paste -sd, -)
+    allow_groups=$(awk '$1 == "allowgroups" { $1=""; sub(/^ /, ""); print }' <<<"$eff" | paste -sd, -)
+    tcp_forwarding=$(awk '$1 == "allowtcpforwarding" { print $2 }' <<<"$eff")
+    printf '  SSH 安全基线（%s）：AllowUsers=%s；AllowGroups=%s；AllowTcpForwarding=%s\n' \
+      "$user" "${allow_users:-未设置}" "${allow_groups:-未设置}" "${tcp_forwarding:-未读取}"
     if tfa_enabled; then
       chk ok "$user 的 SSH 2FA" "已启用"
     elif tfa_pam_nullok; then
@@ -269,6 +274,11 @@ check_vw() {
   title "Vaultwarden"
   if ! load_instance >/dev/null 2>&1; then
     chk warn "实例" "未识别" "运行 [01] 首次配置"
+    return 0
+  fi
+  local VW_ENV_SNAPSHOT VW_ENV_SNAPSHOT_CONTAINER
+  if ! vw_env_snapshot; then
+    chk warn "容器配置" "查询失败或超时，无法判断 Vaultwarden 设置" "检查 Docker 服务后重新体检"
     return 0
   fi
   echo "  实例：$VW_CONTAINER（$VW_DATA_DIR）"

@@ -11,7 +11,8 @@ vh_bootstrap_check() {
     [[ $owner == 0 || ( ${VHM_TEST_MODE:-0} == 1 && $owner == "$EUID" ) ]] || return 1
     (( (8#$mode & 8#022) == 0 )) || return 1
     [[ $path != / && ${VHM_TEST_MODE:-0} != 1 ]] || break
-    path=$(dirname -- "$path")
+    path=${path%/*}
+    [[ -n $path ]] || path=/
   done
 }
 vh_bootstrap_check "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")" || { echo '错误：公共入口路径不安全' >&2; exit 1; }
@@ -24,9 +25,7 @@ vh_bootstrap_check "$VH_DIR/lib/trust.sh" || { echo '错误：信任模块不安
 # shellcheck source=scripts/lib/trust.sh
 source "$VH_DIR/lib/trust.sh"
 vh_validate_environment || exit 1
-for vh_module in "$VH_DIR"/*.sh "$VH_DIR"/lib/*.sh; do
-  vh_path_trusted "$vh_module" || { printf '错误：项目文件不安全：%s\n' "$vh_module" >&2; exit 1; }
-done
+vh_paths_trusted file "$VH_DIR"/*.sh "$VH_DIR"/lib/*.sh || { printf '错误：项目文件或目录不安全：%s\n' "$VH_DIR" >&2; exit 1; }
 VH_VERSION="$(cat "$VH_DIR/../VERSION" 2>/dev/null || echo unknown)"
 VH_CONF=${VH_CONF:-/etc/vaultwarden-hardening.conf}
 VH_STATE=${VH_STATE:-/var/lib/vaultwarden-hardening}
@@ -81,36 +80,25 @@ fi
 
 # ---------- 函数库 ----------
 # 按主题拆分在 lib/ 中；加载顺序与拆分前的定义顺序一致
-vh_path_trusted "$VH_DIR/lib/base.sh" || exit 1
 # shellcheck source=scripts/lib/base.sh
 source "$VH_DIR/lib/base.sh"
-vh_path_trusted "$VH_DIR/lib/vaultwarden.sh" || exit 1
 # shellcheck source=scripts/lib/vaultwarden.sh
 source "$VH_DIR/lib/vaultwarden.sh"
-vh_path_trusted "$VH_DIR/lib/changes.sh" || exit 1
 # shellcheck source=scripts/lib/changes.sh
 source "$VH_DIR/lib/changes.sh"
-vh_path_trusted "$VH_DIR/lib/ssh.sh" || exit 1
 # shellcheck source=scripts/lib/ssh.sh
 source "$VH_DIR/lib/ssh.sh"
-vh_path_trusted "$VH_DIR/lib/access-sudo.sh" || exit 1
 # shellcheck source=scripts/lib/access-sudo.sh
 source "$VH_DIR/lib/access-sudo.sh"
-vh_path_trusted "$VH_DIR/lib/access-profiles.sh" || exit 1
 # shellcheck source=scripts/lib/access-profiles.sh
 source "$VH_DIR/lib/access-profiles.sh"
-vh_path_trusted "$VH_DIR/lib/firewall.sh" || exit 1
 # shellcheck source=scripts/lib/firewall.sh
 source "$VH_DIR/lib/firewall.sh"
-vh_path_trusted "$VH_DIR/lib/panel.sh" || exit 1
 # shellcheck source=scripts/lib/panel.sh
 source "$VH_DIR/lib/panel.sh"
-vh_path_trusted "$VH_DIR/lib/fail2ban.sh" || exit 1
 # shellcheck source=scripts/lib/fail2ban.sh
 source "$VH_DIR/lib/fail2ban.sh"
-vh_path_trusted "$VH_DIR/lib/legacy.sh" || exit 1
 # shellcheck source=scripts/lib/legacy.sh
 source "$VH_DIR/lib/legacy.sh"
-vh_path_trusted "$VH_DIR/lib/update.sh" || exit 1
 # shellcheck source=scripts/lib/update.sh
 source "$VH_DIR/lib/update.sh"

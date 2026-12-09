@@ -131,7 +131,6 @@ candidate_short=$(git -C "$T/W" rev-parse --short HEAD)
 export VH_ASSUME_YES=1
 unset VHM_AUTO_UPDATE_CHECKED
 pause() { :; }
-sleep() { :; }
 restart_menu() { git -C "$T/M" rev-parse HEAD >>"$T/restarts"; }
 
 check_preview() {
