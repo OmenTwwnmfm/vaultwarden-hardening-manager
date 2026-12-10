@@ -198,7 +198,7 @@ sudo bash ./run.sh
 |---|---|
 | 配置（实例） | `/etc/vaultwarden-hardening.conf`（`600`） |
 | 变更记录 | `/var/lib/vaultwarden-hardening/changes/` |
-| 日志（已脱敏） | `/var/log/vaultwarden-hardening.log` |
+| 日志（已脱敏） | `/var/lib/vaultwarden-hardening/manager.log`（`600`，父目录 `700`） |
 | SSH 配置 | `/etc/ssh/sshd_config` 中的分用户规则，及 `/etc/ssh/sshd_config.d/00-vhm.conf` 的全局设置 |
 | 分用户公钥 | `/etc/ssh/vhm-authorized-keys/<用户>` |
 | 分用户 TOTP | `/etc/security/vhm-access/<用户>/totp`（`600`）；旧 root 绑定使用 `/root/.google_authenticator` |

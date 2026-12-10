@@ -4,6 +4,13 @@ vh_path_trusted() {
   vh_paths_trusted "${2:-file}" "$1"
 }
 
+vh_prepare_environment_paths() {
+  VH_STATE=${VH_STATE:-/var/lib/vaultwarden-hardening}
+  if [[ -z ${VH_LOG:-} || $VH_LOG == /var/log/vaultwarden-hardening.log ]]; then
+    VH_LOG=$VH_STATE/manager.log
+  fi
+}
+
 vh_paths_trusted() {
   local kind=$1 path metadata owner mode count=0
   shift

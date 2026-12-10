@@ -4,11 +4,17 @@
 
 # ---------- 日志 ----------
 _log_file() {
-  [[ -w "$(dirname "$VH_LOG")" ]] || return 0
+  local log_dir=${VH_LOG%/*}
+  [[ -n $log_dir ]] || log_dir=/
+  if [[ ! -d $log_dir ]]; then
+    install -d -m 700 -- "$log_dir" 2>/dev/null || return 0
+  fi
+  [[ -d $log_dir && ! -L $log_dir && -w $log_dir ]] || return 0
   [[ ! -L "$VH_LOG" ]] || return 0
   if [[ ! -e "$VH_LOG" ]]; then
     (umask 077; : >>"$VH_LOG") 2>/dev/null || true
   fi
+  [[ -f $VH_LOG ]] && chmod 600 -- "$VH_LOG" 2>/dev/null || return 0
   printf '%s [%s] %s\n' "$(date '+%F %T')" "$1" "$(redact "$2")" >>"$VH_LOG" 2>/dev/null || true
 }
 log_info() { printf '%s[信息]%s %s\n' "$C_B" "$C_0" "$*"; _log_file INFO "$*"; }

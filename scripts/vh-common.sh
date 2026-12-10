@@ -24,12 +24,11 @@ VH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 vh_bootstrap_check "$VH_DIR/lib/trust.sh" || { echo '错误：信任模块不安全' >&2; exit 1; }
 # shellcheck source=scripts/lib/trust.sh
 source "$VH_DIR/lib/trust.sh"
+vh_prepare_environment_paths
 vh_validate_environment || exit 1
 vh_paths_trusted file "$VH_DIR"/*.sh "$VH_DIR"/lib/*.sh || { printf '错误：项目文件或目录不安全：%s\n' "$VH_DIR" >&2; exit 1; }
 VH_VERSION="$(cat "$VH_DIR/../VERSION" 2>/dev/null || echo unknown)"
 VH_CONF=${VH_CONF:-/etc/vaultwarden-hardening.conf}
-VH_STATE=${VH_STATE:-/var/lib/vaultwarden-hardening}
-VH_LOG=${VH_LOG:-/var/log/vaultwarden-hardening.log}
 VH_LOCK=${VH_LOCK:-/run/vaultwarden-hardening.lock}
 VH_CHANGES=${VH_CHANGES:-$VH_STATE/changes}
 VH_EXIT_LOCKED=75

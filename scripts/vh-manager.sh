@@ -147,7 +147,7 @@ status_args() {
   fi
   ssh_view=$(sshd_view 2>/dev/null) || ssh_view=""
   port=$(awk '$1 == "port" { print $2 }' <<<"$ssh_view" | paste -sd, -)
-  methods=$(awk '$1 == "authenticationmethods" { print $2 }' <<<"$ssh_view")
+  methods=$(awk '$1 == "authenticationmethods" { $1 = ""; sub(/^ /, ""); print }' <<<"$ssh_view")
   if [[ $methods == *keyboard-interactive* ]] && tfa_pam_on 2>/dev/null; then
     tfa="已启用"
   elif tfa_pam_nullok 2>/dev/null; then

@@ -29,7 +29,7 @@ unset -f stat
 ssh_login_user() { echo root; }
 sshd_view() {
   printf 'probe\n' >>"$test_dir/ssh-calls"
-  printf 'port %s\npasswordauthentication no\npubkeyauthentication yes\nauthenticationmethods any\n' "$fixture_port"
+  printf 'port %s\npasswordauthentication no\npubkeyauthentication yes\nauthenticationmethods %s\n' "$fixture_port" "$fixture_methods"
 }
 sshd_get() { fail 'status repeated full SSH query'; }
 tfa_pam_on() { return 1; }
@@ -39,11 +39,27 @@ panel_installed() { return 1; }
 load_instance() { return 1; }
 fw_label() { echo fixture; }
 fixture_port=2222
+fixture_methods=any
 screen=$(status_args)
 [[ $screen == *'SSH 端口：2222 · 密码登录：关 · 密钥登录：开'* ]] || fail 'SSH status changed meaning'
 fixture_port=3333
 screen=$(status_args)
 [[ $screen == *'SSH 端口：3333'* && $(wc -l <"$test_dir/ssh-calls") == 2 ]] || fail 'later status retained old SSH state'
+tfa_pam_on() { return 0; }
+for fixture_methods in 'publickey,password publickey,keyboard-interactive:pam' 'publickey,keyboard-interactive:pam publickey,password'; do
+  screen=$(status_args)
+  [[ $screen == *'2FA：已启用'* ]] || fail 'status ignored a later authentication chain'
+done
+fixture_methods=publickey,password
+screen=$(status_args)
+[[ $screen == *'2FA：未启用'* ]] || fail 'status reported TOTP without an interactive authentication chain'
+VH_LOG="$test_dir/new-state/manager.log"
+_log_file INFO 'secure log directory fixture'
+[[ -d $test_dir/new-state && $(stat -c '%a' "$test_dir/new-state") == 700 ]] || fail 'new log directory was not private'
+[[ -f $VH_LOG && $(stat -c '%a' "$VH_LOG") == 600 ]] || fail 'new log file was not private'
+chmod 644 "$VH_LOG"
+_log_file INFO 'tightened existing log fixture'
+[[ $(stat -c '%a' "$VH_LOG") == 600 ]] || fail 'existing log file permissions were not tightened'
 update_mode() { echo notify; }
 source_check() { printf '%s\n' "$*" >"$test_dir/update-budget"; return 1; }
 sleep() { fail 'startup delayed after failed update'; }

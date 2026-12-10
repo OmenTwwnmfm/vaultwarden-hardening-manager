@@ -35,9 +35,9 @@ vbm 在 v1.6.3 的标准是 `vbm_source_trusted`：**每一个**被 source 的�
 
 ## P1：guard-boot 真机重启演练（老尾巴，项目自己也记着）
 
-- [x] 已有真实测试机演练证据：未确认变更回滚、已确认变更保留、重启后 SSH 新会话成功；日志与版本记录见 `docs/整改与测试记录-2026-12-05.md`
+- [x] 2026-12-05 / 06 历史版本曾验证未确认变更回滚、已确认变更保留及重启后 SSH 新会话；适用范围见 `docs/安全与影响说明.md`，不再保存独立验收报告
 - [x] 修复 systemctl 分页器卡点；验收脚本必须同时确认 `Result=success` 和 `ExecMainStatus=0`，并覆盖失败、缺失状态和查询失败的拒绝测试
-- [x] 最新副本完整 `verify-reboot` 输出最终 PASS、退出码 0；Docker/Vaultwarden 恢复后再次真实重启，Docker 和相关服务自动启动、网络 ID 保留、Vaultwarden healthy 且本机 HTTP 200
+- [x] 当前 v0.7.1 候选两机完整 `verify-reboot` 均输出最终 PASS、退出码 0，开机服务 Result=success、ExecMainStatus=0；2 机网络修复后再次真实重启，两机 Docker 与 1Panel 自动启动，Vaultwarden healthy 且本机 HTTP 200。未以历史版本结果替代当前候选验证
 
 ## P2：CI 矩阵比 vbm 薄（仅主套件部分）
 
@@ -53,7 +53,7 @@ vbm 在 v1.6.3 的标准是 `vbm_source_trusted`：**每一个**被 source 的�
 ## P2：其余小项
 
 - [x] 使用 `UPDATE_REQUIRE_SIGNED=1` 的签名提交和可信公钥前提已在手册、安全说明及配置示例中说明
-- [ ] 维护者签名提交与可信公钥分发仍待仓库维护者实施，验证发布链未完成
+- [ ] 维护者专用 SSH 签名和仓库公钥已配置，仍须在 GitHub 个人主页分发相同指纹，并对最终候选复验签名更新链；全部测试通过后再发布
 - [x] SSH 管理文件拆分为密钥、状态、端口、认证四个库模块，主入口保留校验、加载及派发
 - [x] CHANGELOG 已注记 v0.6.1 是不单独发布的中间标签；标签未移动
 - [x] 脱敏测试覆盖嵌套 JSON、URL 凭据、短 base64 与路径保留边界

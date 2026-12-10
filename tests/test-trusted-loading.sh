@@ -66,4 +66,9 @@ for target in "$test_dir/../escape" "$test_dir/link/pam" relative; do
     fail 'noncanonical environment path accepted'
   fi
 done
+env -i PATH="$PATH" VH_STATE=/var/lib/vhm-trust-fixture VH_LOG=/var/log/vaultwarden-hardening.log \
+  bash -c 'source scripts/lib/trust.sh; vh_prepare_environment_paths; [[ $VH_LOG == "$VH_STATE/manager.log" ]] && vh_validate_environment' ||
+  fail 'legacy default log path did not migrate into the trusted state directory'
+env -i PATH="$PATH" bash -c 'source scripts/lib/trust.sh; vh_prepare_environment_paths; [[ $VH_STATE == /var/lib/vaultwarden-hardening && $VH_LOG == "$VH_STATE/manager.log" ]] && vh_validate_environment' ||
+  fail 'default log path was not initialized before environment validation'
 echo 'PASS trusted-loading'

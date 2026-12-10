@@ -1,4 +1,4 @@
-/var/log/vaultwarden-hardening.log {
+/var/lib/vaultwarden-hardening/manager.log {
     weekly
     rotate 8
     compress
