@@ -24,9 +24,16 @@ output=$(<"$test_dir/output")
 [[ $output == *'容器 first'*'容器 second'*'容器 third'* ]] || fail 'result order changed'
 [[ $(grep -c '容器 first' "$test_dir/output") == 1 ]] || fail 'dual-stack port reported twice'
 [[ $N_BAD == 3 && $output == *'127.0.0.1:80 实测可访问'* && $output != *'127.0.0.1:81 实测可访问'* ]] || fail 'reachability evidence changed'
-ss() { return 124; }
+listener_exit=124
+ss() { return "$listener_exit"; }
 fw_snapshot() { :; }
 fw_type() { echo none; }
 output=$(check_ports)
 [[ $output == *'查询失败或超时'* && $output != *'对所有 IP 开放的端口：无'* ]] || fail 'failed listener query reported safe'
+listener_exit=0
+fw_type() { echo fixture; }
+fw_label() { echo fixture; }
+port_scope() { fail 'empty listener sent for firewall lookup'; }
+output=$(check_ports)
+[[ $output == *'对所有 IP 开放的端口：无'* && $output != *'放行范围无法判断'* ]] || fail 'empty listener list added a phantom port'
 echo 'PASS checkup-probes'

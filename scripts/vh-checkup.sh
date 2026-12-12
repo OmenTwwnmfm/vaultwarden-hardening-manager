@@ -57,6 +57,7 @@ check_ports() {
     return 0
   fi
   while read -r proto addr proc; do
+    [[ -n $proto && -n $addr ]] || continue
     host=${addr%:*} port=${addr##*:}
     public_addr "$host" || continue
     proto=${proto/tcp*/tcp} proto=${proto/udp*/udp}
@@ -530,7 +531,7 @@ full_checkup() {
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   case ${1:-full} in
     full) full_checkup ;;
-    interactive) need_root; full_checkup; checkup_actions ;;
+    interactive) need_root; full_checkup && checkup_actions ;;
     ports) check_ports ;;
     docker) check_docker ;;
     ssh) check_ssh ;;

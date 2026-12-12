@@ -25,7 +25,7 @@ SYSCTL_PARAMS=(net.ipv4.tcp_syncookies=1)
 need_root() { :; }
 python3() { if [[ ${1:-} == -c ]]; then command python3 "$@"; else cat >/dev/null; fi; }
 fw_type() { echo none; }
-fw_snapshot() { :; }
+fw_snapshot() { [[ ${CHECKUP_WORKER_FAIL:-0} != 1 ]] || exit 3; }
 fw_label() { echo fixture; }
 ss() { :; }
 hostname() { :; }
@@ -115,6 +115,9 @@ screen=$(printf '02\ny\n1\n' | bash "$T/vh-manager.sh" 2>&1) || fail '处理向�
 # findings it must still print just the report and leave the action stubs idle.
 screen=$(printf 'y\n1\nyes\n' | bash "$T/vh-launcher.sh" checkup 2>&1) || fail "只读入口失败：$screen"
 [[ $screen == *'体检完成'* && $screen != *'可处理项目：'* && ! -e $T/calls ]] || fail 'vhm checkup 进入了修改流程'
+status=0
+screen=$(CHECKUP_WORKER_FAIL=1 VHM_CHECKUP_SERIAL=0 bash "$T/vh-checkup.sh" interactive <<<y 2>&1) || status=$?
+[[ $status != 0 && $screen == *'体检阶段异常退出'* && $screen != *'可处理项目：'* && ! -e $T/calls ]] || fail '不完整的体检仍打开了修改菜单'
 
 # Retry a negative answer within the first action, then fix all findings. The
 # original index 7 becomes invalid after X11 is fixed; the remaining items move up.
