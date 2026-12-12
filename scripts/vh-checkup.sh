@@ -386,15 +386,75 @@ refresh_checkup_actions() {
   } >/dev/null
 }
 
+CHECKUP_STAGES=(ports docker ssh fail2ban system panel vaultwarden)
+CHECKUP_FUNCTIONS=(check_ports check_docker check_ssh check_f2b check_system check_panel check_vw)
+
+checkup_parallel() (
+  local workspace stage_index stage worker result=0 worker_status=0
+  local -a workers=()
+  workspace=$(mktemp -d "${TMPDIR:-/tmp}/vhm-checkup.XXXXXX") || return 1
+  trap 'rm -rf -- "$workspace"' EXIT
+  trap 'kill "${workers[@]}" 2>/dev/null || true; wait "${workers[@]}" 2>/dev/null || true; rm -rf -- "$CHECKUP_RESULT"; exit 130' INT TERM HUP
+  for stage_index in "${!CHECKUP_STAGES[@]}"; do
+    stage=${CHECKUP_STAGES[$stage_index]}
+    (
+      N_OK=0 N_WARN=0 N_BAD=0 FIX_IDS=() FIX_LABELS=()
+      vh_measure "$stage" "${CHECKUP_FUNCTIONS[$stage_index]}" || exit "$?"
+      printf '%d\t%d\t%d\n' "$N_OK" "$N_WARN" "$N_BAD" >"$workspace/$stage.counts"
+      if ((${#FIX_IDS[@]})); then
+        printf '%s\0' "${FIX_IDS[@]}" >"$workspace/$stage.ids"
+        printf '%s\0' "${FIX_LABELS[@]}" >"$workspace/$stage.labels"
+      fi
+    ) >"$workspace/$stage.out" 2>"$workspace/$stage.err" &
+    workers+=("$!")
+  done
+  for worker in "${workers[@]}"; do
+    worker_status=0
+    wait "$worker" || worker_status=$?
+    ((worker_status == 0)) || result=1
+  done
+  for stage in "${CHECKUP_STAGES[@]}"; do
+    cat -- "$workspace/$stage.out"
+    cat -- "$workspace/$stage.err" >&2
+    [[ -f $workspace/$stage.counts ]] || { result=1; continue; }
+    cat -- "$workspace/$stage.counts" >>"$CHECKUP_RESULT/counts"
+    [[ ! -f $workspace/$stage.ids ]] || cat -- "$workspace/$stage.ids" >>"$CHECKUP_RESULT/ids"
+    [[ ! -f $workspace/$stage.labels ]] || cat -- "$workspace/$stage.labels" >>"$CHECKUP_RESULT/labels"
+  done
+  return "$result"
+)
+
 full_checkup() {
   N_OK=0 N_WARN=0 N_BAD=0 FIX_IDS=() FIX_LABELS=()
-  vh_measure ports check_ports
-  vh_measure docker check_docker
-  vh_measure ssh check_ssh
-  vh_measure fail2ban check_f2b
-  vh_measure system check_system
-  vh_measure panel check_panel
-  vh_measure vaultwarden check_vw
+  local stage_index result=0 ok warn bad fix_index existing duplicate
+  local CHECKUP_RESULT
+  local -a collected_ids=() collected_labels=()
+  if [[ ${VHM_CHECKUP_SERIAL:-0} == 1 ]]; then
+    for stage_index in "${!CHECKUP_STAGES[@]}"; do
+      vh_measure "${CHECKUP_STAGES[$stage_index]}" "${CHECKUP_FUNCTIONS[$stage_index]}" || result=1
+    done
+  else
+    CHECKUP_RESULT=$(mktemp -d "${TMPDIR:-/tmp}/vhm-checkup-result.XXXXXX") || return 1
+    checkup_parallel || result=$?
+    if [[ -f $CHECKUP_RESULT/counts ]]; then
+      while IFS=$'\t' read -r ok warn bad; do
+        N_OK=$((N_OK + ok)) N_WARN=$((N_WARN + warn)) N_BAD=$((N_BAD + bad))
+      done <"$CHECKUP_RESULT/counts"
+    fi
+    [[ ! -f $CHECKUP_RESULT/ids ]] || mapfile -d '' -t collected_ids <"$CHECKUP_RESULT/ids"
+    [[ ! -f $CHECKUP_RESULT/labels ]] || mapfile -d '' -t collected_labels <"$CHECKUP_RESULT/labels"
+    rm -rf -- "$CHECKUP_RESULT"
+    for fix_index in "${!collected_ids[@]}"; do
+      duplicate=0
+      for existing in "${FIX_IDS[@]}"; do
+        [[ $existing != "${collected_ids[$fix_index]}" ]] || duplicate=1
+      done
+      if ((duplicate == 0)); then
+        FIX_IDS+=("${collected_ids[$fix_index]}") FIX_LABELS+=("${collected_labels[$fix_index]}")
+      fi
+    done
+  fi
+  ((result == 0)) || { log_err '体检阶段异常退出，请重新运行体检'; return "$result"; }
   summary
 }
 
