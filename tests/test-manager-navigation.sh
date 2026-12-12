@@ -45,6 +45,7 @@ source_check() {
 }
 source_commit_label() { echo "$1"; }
 source_show_pending() { echo fixture-change; }
+source_verify() { :; }
 source_apply() {
   echo applied >>"$NAV_FIXTURE/applied"
   echo 0.0.2 >"$NAV_FIXTURE/VERSION"

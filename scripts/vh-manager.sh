@@ -149,6 +149,7 @@ restart_menu() {
 # 预览目标提交后要求明确确认；返回 0 表示已更新
 offer_update() {
   local rc=0 target_label
+  source_verify || return 1
   target_label=$(source_commit_label "$UPD_TARGET")
   echo
   echo "发现更新：当前 $(source_commit_label "$UPD_BEFORE") → $target_label"

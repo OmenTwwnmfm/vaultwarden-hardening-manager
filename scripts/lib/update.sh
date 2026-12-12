@@ -6,12 +6,22 @@
 #   notify（默认）进入菜单时检查，有更新时先展示内容，输入 yes 才更新
 #   apply         旧配置值，按 notify 处理
 #   off           不自动检查，只能在 [27] 手动检查
-# UPDATE_REQUIRE_SIGNED=1 时，只接受 git verify-commit 校验通过的新版本。
+# 默认要求受信任的 SSH 提交签名、正式标签和发布链祖先；显式配置 0 才关闭。
 
 VH_SOURCE_UPDATED=10
 VH_SOURCE_AVAILABLE=11
 VH_OFFICIAL_REPO=OmenTwwnmfm/vaultwarden-hardening-manager
+VH_SIGNED_UPDATE_ANCHOR=8a1119c3cae061b6355fcd8f09c13faa519f87a8
 UPD_ROOT="" UPD_BEFORE="" UPD_TARGET=""
+
+source_signatures_required() { [[ $(conf_get UPDATE_REQUIRE_SIGNED 2>/dev/null || true) != 0 ]]; }
+
+source_release_tag() {
+  local version
+  version=$(git -C "$1" show "$2:VERSION" 2>/dev/null) || return 1
+  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  printf 'v%s\n' "$version"
+}
 
 source_root() { cd "$VH_DIR/.." && pwd -P; }
 
@@ -56,8 +66,9 @@ source_worktree_ok() {
 # 本地提交都已包含在远端（只快进，不合并）。抓取限时 30 秒且禁止交互式输入凭据。
 source_check() {
   UPD_ROOT="" UPD_BEFORE="" UPD_TARGET=""
-  local root before target budget=${1:-30}
+  local root before target budget=${1:-30} deadline remaining tag
   [[ $budget =~ ^[1-9][0-9]*$ ]] || return 1
+  deadline=$((10#${EPOCHREALTIME/./} + budget * 1000000))
   command -v git >/dev/null 2>&1 || { log_warn "未安装 git，无法检查更新"; return 1; }
   root=$(source_root) || return 1
   [[ $(git -C "$root" rev-parse --is-inside-work-tree 2>/dev/null) == true ]] || { log_warn "$root 不是 git 工作区，无法检查更新"; return 1; }
@@ -74,6 +85,19 @@ source_check() {
   if ! git -C "$root" merge-base --is-ancestor "$before" "$target"; then
     log_warn "本地有远端没有的提交，无法快进更新"
     return 1
+  fi
+  if source_signatures_required; then
+    tag=$(source_release_tag "$root" "$target") || { log_warn '目标版本号无效，未更新'; return 1; }
+    if ! git -C "$root" show-ref --verify --quiet "refs/tags/$tag"; then
+      remaining=$((deadline - 10#${EPOCHREALTIME/./}))
+      ((remaining > 0)) || { log_warn '更新检查已超时，未获取发布标签'; return 1; }
+      printf -v remaining '%d.%06d' "$((remaining / 1000000))" "$((remaining % 1000000))"
+      if ! GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes" \
+        timeout --kill-after=1 "$remaining" git -C "$root" fetch --quiet --no-tags origin "refs/tags/$tag:refs/tags/$tag" </dev/null 2>/dev/null; then
+        log_warn "未取得正式发布标签 $tag，继续使用本地版本"
+        return 1
+      fi
+    fi
   fi
   UPD_ROOT=$root UPD_BEFORE=$before UPD_TARGET=$target
   return "$VH_SOURCE_AVAILABLE"
@@ -115,9 +139,30 @@ source_show_pending() {
 }
 
 source_verify() {
-  [[ $(conf_get UPDATE_REQUIRE_SIGNED 2>/dev/null || true) == 1 ]] || return 0
-  if ! git -C "$UPD_ROOT" verify-commit "$UPD_TARGET" >/dev/null 2>&1; then
-    log_err "新版本提交 ${UPD_TARGET:0:12} 没有通过签名校验（UPDATE_REQUIRE_SIGNED=1），未更新"
+  source_signatures_required || return 0
+  local root trust parent tag tagged VHM_TEST_MODE=0
+  local -a verification
+  root=$(cd "$UPD_ROOT" && pwd -P) || return 1
+  trust=$(git -C "$root" config --path --get gpg.ssh.allowedSignersFile 2>/dev/null) || trust=/etc/vaultwarden-hardening/allowed_signers
+  parent=${trust%/*}
+  if [[ $trust != /* || $trust == "$root" || $trust == "$root/"* ]] ||
+    ! vh_path_trusted "$trust" ||
+    [[ $(stat -c '%u:%a' -- "$trust" 2>/dev/null) != 0:600 || $(stat -c '%u:%a' -- "$parent" 2>/dev/null) != 0:700 ]]; then
+    log_err '签名更新需要源码目录外的 root:600 信任文件及 root:700 父目录；请按 docs/维护者签名.md 安装信任副本后重试'
+    return 1
+  fi
+  if ! git -C "$root" merge-base --is-ancestor "$VH_SIGNED_UPDATE_ANCHOR" "$UPD_TARGET" 2>/dev/null; then
+    log_err '目标提交不属于受信任的签名发布链，未更新'
+    return 1
+  fi
+  tag=$(source_release_tag "$root" "$UPD_TARGET") || { log_err '目标版本号无效，未更新'; return 1; }
+  [[ $(git -C "$root" cat-file -t "refs/tags/$tag" 2>/dev/null) == tag ]] || { log_err "缺少正式签名标签 $tag，未更新"; return 1; }
+  tagged=$(git -C "$root" rev-parse --verify "refs/tags/$tag^{commit}" 2>/dev/null) || return 1
+  [[ $tagged == "$UPD_TARGET" ]] || { log_err "发布标签 $tag 未指向目标提交，未更新"; return 1; }
+  verification=(-c gpg.format=ssh -c gpg.ssh.program=ssh-keygen -c gpg.openpgp.program=false -c gpg.x509.program=false -c "gpg.ssh.allowedSignersFile=$trust")
+  if ! git -C "$root" "${verification[@]}" verify-commit "$UPD_TARGET" >/dev/null 2>&1 ||
+    ! git -C "$root" "${verification[@]}" verify-tag "refs/tags/$tag" >/dev/null 2>&1; then
+    log_err "新版本提交或正式标签 $tag 未通过受信任的 SSH 签名校验，未更新"
     return 1
   fi
 }

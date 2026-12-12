@@ -11,6 +11,7 @@ export GIT_CONFIG_NOSYSTEM=1 HOME="$T/home"
 mkdir -p "$HOME"
 # shellcheck source=scripts/vh-manager.sh
 source scripts/vh-manager.sh
+printf 'UPDATE_REQUIRE_SIGNED="0"\n' >"$VH_CONF"
 fail=0
 g() { git -c commit.gpgsign=false -c init.defaultBranch=main "$@" >/dev/null 2>&1; }
 
@@ -53,14 +54,14 @@ head_before=$(git -C "$T/C" rev-parse HEAD)
 source_check >/dev/null 2>&1
 [[ $(git -C "$T/C" rev-parse HEAD) == "$head_before" ]] || { echo "FAIL 检查更新时修改了源码"; fail=1; }
 [[ $(source_commit_label "$UPD_TARGET") == v0.2.0* ]] || { echo 'FAIL 目标版本号读取错误'; fail=1; }
-pending=$(source_show_pending)
-[[ $pending == *0.2.0* ]] || { echo "FAIL 未列出待更新的提交"; fail=1; }
+pending_preview=$(source_show_pending)
+[[ $pending_preview == *0.2.0* ]] || { echo "FAIL 未列出待更新的提交"; fail=1; }
 
 # 要求签名：未签名的提交不能更新
 echo 'UPDATE_REQUIRE_SIGNED="1"' >"$VH_CONF"
 [[ $(rc_of source_apply) == 1 ]] || { echo "FAIL 未签名的提交被接受"; fail=1; }
 [[ $(git -C "$T/C" rev-parse HEAD) == "$head_before" ]] || { echo "FAIL 签名校验失败后源码被修改"; fail=1; }
-: >"$VH_CONF"
+echo 'UPDATE_REQUIRE_SIGNED="0"' >"$VH_CONF"
 
 source_check >/dev/null 2>&1
 [[ $(rc_of source_apply) == "$VH_SOURCE_UPDATED" ]] || { echo "FAIL 快进更新失败"; fail=1; }
@@ -112,9 +113,9 @@ fixture_origin=$(git -C "$T/C" remote get-url origin) || exit 1
 
 # 更新方式
 [[ $(update_mode) == notify ]] || { echo "FAIL 默认更新方式不是 notify"; fail=1; }
-echo 'AUTO_UPDATE="off"' >"$VH_CONF"
+printf 'AUTO_UPDATE="off"\nUPDATE_REQUIRE_SIGNED="0"\n' >"$VH_CONF"
 [[ $(update_mode) == off ]] || { echo "FAIL AUTO_UPDATE=off 未生效"; fail=1; }
-echo 'AUTO_UPDATE="yes please"' >"$VH_CONF"
+printf 'AUTO_UPDATE="yes please"\nUPDATE_REQUIRE_SIGNED="0"\n' >"$VH_CONF"
 [[ $(update_mode) == notify ]] || { echo "FAIL 非法的 AUTO_UPDATE 没有退回 notify"; fail=1; }
 
 # 使用同一远端的新克隆验证菜单行为，保留真实 fetch、预览和快进。
@@ -152,7 +153,7 @@ check_unchanged() {
 }
 
 # off 必须连 fetch 都不做，但从 [27] 仍然可以检查并取消。
-echo 'AUTO_UPDATE="off"' >"$VH_CONF"
+printf 'AUTO_UPDATE="off"\nUPDATE_REQUIRE_SIGNED="0"\n' >"$VH_CONF"
 output=$(auto_update_source </dev/null 2>&1)
 [[ -z $output && $(git -C "$T/M" rev-parse origin/main) == "$installed" ]] || { echo "FAIL off 启动时检查了更新"; fail=1; }
 check_unchanged 'off 启动'
@@ -162,7 +163,7 @@ check_unchanged '[27] 输入 no'
 
 # 显式拒绝和 EOF 都不能被通用确认快捷方式绕过。
 for mode in apply default; do
-  if [[ $mode == apply ]]; then echo 'AUTO_UPDATE="apply"' >"$VH_CONF"; else : >"$VH_CONF"; fi
+  if [[ $mode == apply ]]; then printf 'AUTO_UPDATE="apply"\nUPDATE_REQUIRE_SIGNED="0"\n' >"$VH_CONF"; else echo 'UPDATE_REQUIRE_SIGNED="0"' >"$VH_CONF"; fi
   output=$(VH_VERSION=0.0.0 auto_update_source <<<no 2>&1)
   check_preview "$output" "$mode"
   check_unchanged "$mode 输入 no"
@@ -171,7 +172,7 @@ for mode in apply default; do
   check_unchanged "$mode 遇到 EOF"
 done
 
-echo 'AUTO_UPDATE="apply"' >"$VH_CONF"
+printf 'AUTO_UPDATE="apply"\nUPDATE_REQUIRE_SIGNED="0"\n' >"$VH_CONF"
 output=$(
   git() {
     case ${4:-} in diff | log) return 128 ;; esac
