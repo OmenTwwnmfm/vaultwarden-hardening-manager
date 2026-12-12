@@ -35,6 +35,7 @@ ssh_login_user() { echo operator; }
 access_user() { echo alternate; }
 sshd_view() { printf 'port 2222\npasswordauthentication no\npubkeyauthentication yes\n'; }
 sshd_eff() { sshd_view; }
+ssh_status_snapshot() { :; }
 sshd_eff_for() { printf 'permitrootlogin no\n'; }
 sshd_get() { awk -v key="$1" '$1 == key { print $2 }' < <(sshd_view); }
 ssh_x11_value() {

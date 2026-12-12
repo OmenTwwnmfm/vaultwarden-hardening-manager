@@ -3,6 +3,27 @@
 # SSH 生效配置读取、服务重载与 2FA 状态；由 vh-common.sh 加载，不要单独执行
 
 # ---------- SSH ----------
+SSH_READ_SNAPSHOT=0
+declare -A SSH_READ_DATA=()
+
+ssh_status_snapshot() {
+  SSH_READ_SNAPSHOT=0
+  SSH_READ_DATA=()
+  SSH_READ_DATA[effective]=$(sshd_eff) || true
+  SSH_READ_DATA[view]=${SSH_READ_DATA[effective]}
+  if [[ -z ${SSH_READ_DATA[view]} ]]; then
+    SSH_READ_DATA[view]=$(sshd_conf_view 2>/dev/null) || true
+  fi
+  SSH_READ_DATA[root]=$(sshd_eff_for root) || true
+  SSH_READ_DATA[login]=$(ssh_login_user) || true
+  if [[ -n ${SSH_READ_DATA[login]} && ${SSH_READ_DATA[login]} != root ]]; then
+    SSH_READ_DATA[login-effective]=$(sshd_eff_for "${SSH_READ_DATA[login]}") || true
+  fi
+  SSH_READ_DATA[pam-path]=$(ssh_pam_auth_file)
+  SSH_READ_DATA[pam-content]=$(cat "${SSH_READ_DATA[pam-path]}" 2>/dev/null) || true
+  SSH_READ_SNAPSHOT=1
+}
+
 access_user() {
   local user
   user=$(conf_get ACCESS_USER "$ACCESS_STATE") || return 1
@@ -12,7 +33,14 @@ access_user() {
 access_active() { [[ -n $(access_user) ]]; }
 
 # 显示原始 SSH 登录账户；sudo/su 后仍沿用实际连接进程的身份，不读取登录环境变量。
-ssh_login_user() { _ssh_login_identity '' ''; }
+ssh_login_user() {
+  if [[ $SSH_READ_SNAPSHOT == 1 ]]; then
+    [[ -n ${SSH_READ_DATA[login]} ]] || return 1
+    printf '%s\n' "${SSH_READ_DATA[login]}"
+  else
+    _ssh_login_identity '' ''
+  fi
+}
 
 _ssh_login_identity() { # [预期用户名 UID]；传入时返回 sshd-pid:start-ticks
   python3 - "$1" "$2" 2>/dev/null <<'PY'
@@ -82,6 +110,17 @@ PY
 # 变更验收必须按指定用户和真实连接上下文核对；失败不能退回无 Match 上下文的 -T。
 sshd_eff_for() { # sshd_eff_for 用户 [来源地址]
   local user=$1 addr=${2:-} local_addr local_port out
+  if [[ $SSH_READ_SNAPSHOT == 1 && -z $addr ]]; then
+    if [[ $user == root ]]; then
+      [[ -n ${SSH_READ_DATA[root]} ]] || return 1
+      printf '%s\n' "${SSH_READ_DATA[root]}"
+      return 0
+    elif [[ -n $user && $user == "${SSH_READ_DATA[login]}" ]]; then
+      [[ -n ${SSH_READ_DATA[login-effective]} ]] || return 1
+      printf '%s\n' "${SSH_READ_DATA[login-effective]}"
+      return 0
+    fi
+  fi
   local connection=()
   read -r -a connection <<<"${SSH_CONNECTION:-}"
   [[ -n $addr ]] || addr=${connection[0]:-203.0.113.1}
@@ -108,6 +147,11 @@ sshd_test() { mkdir -p /run/sshd 2>/dev/null; "$SSHD_BIN" -t 2>&1; }
 # 生效配置：优先按当前 SSH 客户端的真实来源地址计算（让 Match 块生效）；
 # 从控制台 / VNC 运行时没有来源地址，用一个文档保留地址代替。不支持 -C 时退回 sshd -T。
 sshd_eff() {
+  if [[ $SSH_READ_SNAPSHOT == 1 ]]; then
+    [[ -n ${SSH_READ_DATA[effective]} ]] || return 1
+    printf '%s\n' "${SSH_READ_DATA[effective]}"
+    return 0
+  fi
   local out addr user
   mkdir -p /run/sshd 2>/dev/null
   addr=${SSH_CONNECTION:-}
@@ -169,6 +213,11 @@ PY
 
 # 显示用的生效配置：sshd -T 优先，失败时退回解析配置文件
 sshd_view() {
+  if [[ $SSH_READ_SNAPSHOT == 1 ]]; then
+    [[ -n ${SSH_READ_DATA[view]} ]] || return 1
+    printf '%s\n' "${SSH_READ_DATA[view]}"
+    return 0
+  fi
   local out
   out=$(sshd_eff) || out=""
   [[ -n $out ]] || out=$(sshd_conf_view 2>/dev/null) || out=""
@@ -199,6 +248,10 @@ ssh_reload() {
 }
 
 ssh_pam_auth_file() {
+  if [[ $SSH_READ_SNAPSHOT == 1 ]]; then
+    printf '%s\n' "${SSH_READ_DATA[pam-path]}"
+    return 0
+  fi
   local user
   user=$(access_user) || user=$(access_single_user) || user=root
   if access_profile_get "$user" >/dev/null 2>&1; then
@@ -210,6 +263,10 @@ ssh_pam_auth_file() {
   fi
 }
 tfa_pam_lines() {
+  if [[ $SSH_READ_SNAPSHOT == 1 ]]; then
+    grep -E '^[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_google_authenticator\.so' <<<"${SSH_READ_DATA[pam-content]}"
+    return
+  fi
   local pam
   pam=$(ssh_pam_auth_file)
   grep -E '^[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_google_authenticator\.so' "$pam" 2>/dev/null
@@ -239,7 +296,9 @@ ssh_auth_mode() {
   tfa=$(tfa_pam_on && echo yes || echo no)
   pam=$(ssh_pam_auth_file)
   common_auth=no
-  if grep -Eq '^[[:space:]]*(@include[[:space:]]+common-auth|auth[[:space:]]+substack[[:space:]]+common-auth)' "$pam" 2>/dev/null; then common_auth=yes; fi
+  if [[ $SSH_READ_SNAPSHOT == 1 ]]; then
+    if grep -Eq '^[[:space:]]*(@include[[:space:]]+common-auth|auth[[:space:]]+substack[[:space:]]+common-auth)' <<<"${SSH_READ_DATA[pam-content]}"; then common_auth=yes; fi
+  elif grep -Eq '^[[:space:]]*(@include[[:space:]]+common-auth|auth[[:space:]]+substack[[:space:]]+common-auth)' "$pam" 2>/dev/null; then common_auth=yes; fi
   if [[ $tfa == yes && $methods == *publickey,keyboard-interactive* ]]; then
     if [[ $common_auth == yes ]]; then echo key_password_totp; else echo key_totp; fi
   elif [[ $tfa == yes && ( $methods == keyboard-interactive || $methods == keyboard-interactive:pam ) ]]; then

@@ -1,7 +1,11 @@
 # shellcheck shell=bash
+# shellcheck disable=SC2034
 # ---------- 状态 ----------
 show_status() {
   title "SSH 状态"
+  local SSH_READ_SNAPSHOT=0
+  local -A SSH_READ_DATA=()
+  ssh_status_snapshot
   local eff root_eff prl user single_user
   single_user=$(access_single_user 2>/dev/null) || single_user=''
   user=$(access_user) || user=${single_user:-root}

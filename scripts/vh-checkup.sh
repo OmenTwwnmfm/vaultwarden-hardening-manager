@@ -124,6 +124,9 @@ check_docker() {
 # ---------- SSH ----------
 check_ssh() {
   title "SSH"
+  local SSH_READ_SNAPSHOT=0
+  local -A SSH_READ_DATA=()
+  ssh_status_snapshot
   local eff root_eff user pa pk prl root_pa root_methods root_pam port mat lgt x11_x_user x11 pep allow_users allow_groups tcp_forwarding
   user=$(access_user) || user=root
   eff=$(sshd_view) || eff=""
