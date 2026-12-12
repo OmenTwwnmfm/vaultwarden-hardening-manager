@@ -388,13 +388,13 @@ refresh_checkup_actions() {
 
 full_checkup() {
   N_OK=0 N_WARN=0 N_BAD=0 FIX_IDS=() FIX_LABELS=()
-  check_ports
-  check_docker
-  check_ssh
-  check_f2b
-  check_system
-  check_panel
-  check_vw
+  vh_measure ports check_ports
+  vh_measure docker check_docker
+  vh_measure ssh check_ssh
+  vh_measure fail2ban check_f2b
+  vh_measure system check_system
+  vh_measure panel check_panel
+  vh_measure vaultwarden check_vw
   summary
 }
 

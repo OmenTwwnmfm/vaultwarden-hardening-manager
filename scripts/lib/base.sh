@@ -43,6 +43,20 @@ vh_docker() {
 }
 vh_systemctl() { SYSTEMD_PAGER='cat' vh_bounded 60 systemctl "$@"; }
 
+vh_timing() {
+  [[ ${VHM_TIMING:-0} == 1 ]] || return 0
+  local started=$1 label=$2 ended=${EPOCHREALTIME/./}
+  printf 'VHM_TIMING %s %d us\n' "$label" "$((10#$ended - 10#$started))" >&2
+}
+
+vh_measure() {
+  local started=${EPOCHREALTIME/./} label=$1 result=0
+  shift
+  "$@" || result=$?
+  vh_timing "$started" "$label"
+  return "$result"
+}
+
 # 各脚本都开启了 pipefail。「命令 | grep -q」中 grep 找到匹配会提前退出，前面的命令若还在输出就会收到
 # SIGPIPE（退出码 141），整条管道被判为失败。需要按输出做判断时，先把输出存进变量再匹配。
 out_match() { # out_match 扩展正则 命令...：命令的标准输出是否匹配

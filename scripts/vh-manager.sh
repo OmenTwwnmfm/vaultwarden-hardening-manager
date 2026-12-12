@@ -138,6 +138,7 @@ auto_update_source() { # 每次启动菜单时按 AUTO_UPDATE 检查一次
 
 # 状态面板：每项都容错，读不到就显示「未知」
 status_args() {
+  local started=${EPOCHREALTIME/./}
   local port tfa pa pk f2b login_user ssh_view methods vw="未识别" panel="未安装"
   local VW_ENV_SNAPSHOT VW_ENV_SNAPSHOT_CONTAINER
   if ! login_user=$(ssh_login_user); then
@@ -186,6 +187,7 @@ status_args() {
   printf '%s\n' "$VH_VERSION" "当前 SSH 登录用户：$login_user" \
     "SSH 端口：${port:-未知} · 密码登录：$pa · 密钥登录：$pk · 2FA：$tfa" \
     "1Panel：$panel · 防火墙：$(fw_label)" "Fail2Ban：$f2b · Vaultwarden：$vw"
+  vh_timing "$started" menu-status
 }
 
 render_menu() {
