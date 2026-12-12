@@ -13,6 +13,61 @@ done
 # shellcheck source=scripts/vh-common.sh
 source "$VH_DIR/vh-common.sh"
 
+MENU_STATUS_AT=-10
+MENU_STATUS_LINES=()
+AUTO_UPDATE_PID=''
+AUTO_UPDATE_DIR=''
+
+invalidate_menu_status() { MENU_STATUS_AT=-10; }
+
+refresh_menu_status() {
+  local screen
+  if ((SECONDS - MENU_STATUS_AT < 8 && ${#MENU_STATUS_LINES[@]})); then return 0; fi
+  screen=$(status_args) || return 1
+  mapfile -t MENU_STATUS_LINES <<<"$screen"
+  MENU_STATUS_AT=$SECONDS
+}
+
+cleanup_auto_update() {
+  if [[ -n $AUTO_UPDATE_PID ]]; then
+    kill "$AUTO_UPDATE_PID" 2>/dev/null || true
+    wait "$AUTO_UPDATE_PID" 2>/dev/null || true
+    AUTO_UPDATE_PID=''
+  fi
+  if [[ -n $AUTO_UPDATE_DIR ]]; then
+    rm -rf -- "$AUTO_UPDATE_DIR"
+    AUTO_UPDATE_DIR=''
+  fi
+}
+
+start_auto_update() {
+  [[ ${VHM_AUTO_UPDATE_CHECKED:-0} != 1 ]] || return 0
+  export VHM_AUTO_UPDATE_CHECKED=1
+  [[ $(update_mode) != off ]] || return 0
+  AUTO_UPDATE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/vhm-update.XXXXXX") || return 1
+  (
+    local result=0
+    source_check 3 >"$AUTO_UPDATE_DIR/output" 2>&1 || result=$?
+    printf '%s\0' "${UPD_ROOT:-}" "${UPD_BEFORE:-}" "${UPD_TARGET:-}" >"$AUTO_UPDATE_DIR/pending"
+    printf '%s\n' "$result" >"$AUTO_UPDATE_DIR/done"
+  ) &
+  AUTO_UPDATE_PID=$!
+}
+
+finish_auto_update() {
+  [[ -n $AUTO_UPDATE_DIR && -f $AUTO_UPDATE_DIR/done ]] || return 0
+  local result pending=()
+  result=$(<"$AUTO_UPDATE_DIR/done")
+  wait "$AUTO_UPDATE_PID" 2>/dev/null || true
+  AUTO_UPDATE_PID=''
+  mapfile -d '' -t pending <"$AUTO_UPDATE_DIR/pending"
+  cat "$AUTO_UPDATE_DIR/output"
+  cleanup_auto_update
+  [[ $result == "$VH_SOURCE_AVAILABLE" && ${#pending[@]} == 3 ]] || return 0
+  UPD_ROOT=${pending[0]} UPD_BEFORE=${pending[1]} UPD_TARGET=${pending[2]}
+  auto_update_pending
+}
+
 finish_menu_action() {
   local rc=$1
   case $rc in
@@ -31,12 +86,17 @@ finish_menu_action() {
 run() {
   local rc=0
   VH_MENU_MODE=1 bash "$VH_DIR/$1" "${@:2}" || rc=$?
+  case "$1:${2:-}" in
+    vh-ssh.sh:status | vh-ssh.sh:logins | vh-panel.sh:status | vh-vaultwarden.sh:status | vh-vaultwarden.sh:users | vh-diagnose.sh:) : ;;
+    *) invalidate_menu_status ;;
+  esac
   finish_menu_action "$rc"
 }
 
 run_manager_action() {
   local rc=0
   "$@" || rc=$?
+  invalidate_menu_status
   finish_menu_action "$rc"
 }
 
@@ -126,7 +186,11 @@ auto_update_source() { # 每次启动菜单时按 AUTO_UPDATE 检查一次
   if ((rc != VH_SOURCE_AVAILABLE)); then
     return 0
   fi
-  rc=0
+  auto_update_pending
+}
+
+auto_update_pending() {
+  local rc=0
   offer_update || rc=$?
   case $rc in
     0) restart_menu ;;
@@ -193,9 +257,8 @@ status_args() {
 }
 
 render_menu() {
-  local args=()
-  mapfile -t args < <(status_args)
-  python3 - "${args[@]}" <<'PYMENU'
+  refresh_menu_status || return 1
+  python3 - "${MENU_STATUS_LINES[@]}" <<'PYMENU'
 import sys
 import unicodedata
 
@@ -277,9 +340,12 @@ PYMENU
 }
 
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
+trap cleanup_auto_update EXIT
+trap 'exit 130' INT TERM HUP
 while true; do
   export VH_MENU_MODE=1
-  auto_update_source
+  finish_auto_update
+  start_auto_update
   [[ -t 1 ]] && clear
   render_menu
   c=''

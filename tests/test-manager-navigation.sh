@@ -39,7 +39,7 @@ vbm_uninstalled() { return 0; }
 journalctl() { echo checked >>"$NAV_FIXTURE/journal"; }
 update_mode() { echo "${NAV_STARTUP:-off}"; }
 source_check() {
-  echo checked >>"$NAV_FIXTURE/checks"
+  printf 'checked %s\n' "$*" >>"$NAV_FIXTURE/checks"
   UPD_BEFORE=v0.0.1 UPD_TARGET=v0.0.2
   return "$VH_SOURCE_AVAILABLE"
 }
@@ -111,9 +111,7 @@ no
 00'
 dashboard_count 2
 [[ ! -e $T/applied && ! -e $T/restarts ]] || fail 'manual update ran without yes'
-VH_ASSUME_YES=1 NAV_STARTUP=notify console 'cancel startup update' <<<'no
-0
-00'
+VH_ASSUME_YES=1 NAV_STARTUP=notify console 'exit while startup check runs' <<<'00'
 dashboard_count 1
 [[ ! -e $T/applied && ! -e $T/restarts ]] || fail 'startup update ran without yes'
 NAV_STARTUP=notify console 'startup update EOF' </dev/null
@@ -125,6 +123,6 @@ yes
 dashboard_count 2
 [[ $(<"$T/applied") == applied && $(<"$T/restarts") == 1 ]] || fail 'manual update did not apply and reload exactly once'
 grep -Fq 'v0.0.2 · 1Panel Edition' "$T/output" || fail 'new manager did not render the updated version'
-[[ $(grep -c '^checked$' "$T/checks") == 4 ]] || fail 'the restarted menu unexpectedly checked for updates again'
+[[ $(grep -c '^checked $' "$T/checks") == 2 ]] || fail 'manual update checks changed or repeated after restart'
 
 echo 'PASS manager-navigation'
