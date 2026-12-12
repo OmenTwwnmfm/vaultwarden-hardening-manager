@@ -15,8 +15,7 @@ source "$VH_DIR/vh-common.sh"
 
 # ---------- 自动安全更新 ----------
 au_enabled() {
-  [[ $(apt-config dump 2>/dev/null | sed -nE 's/^APT::Periodic::Unattended-Upgrade "([0-9]+)";/\1/p') =~ ^[1-9] ]] &&
-    systemctl is-enabled --quiet unattended-upgrades 2>/dev/null
+  apt_auto_upgrades && vh_systemctl is-enabled --quiet unattended-upgrades 2>/dev/null
 }
 
 au_status() {
@@ -82,10 +81,12 @@ auto_updates() {
 sysctl_menu() {
   title "内核网络参数加固"
   local p k want v diff=0
+  local -A SYSCTL_VALUES=()
+  sysctl_snapshot
   printf '  %-44s %-6s %s\n' 参数 当前 建议
   for p in "${SYSCTL_PARAMS[@]}"; do
     k=${p%%=*} want=${p#*=}
-    v=$(sysctl -n "$k" 2>/dev/null) || v=不支持
+    v=${SYSCTL_VALUES[$k]:-不支持}
     [[ $v == "$want" || $v == 不支持 ]] || diff=1
     printf '  %-44s %-6s %s\n' "$k" "$v" "$want"
   done
@@ -100,11 +101,13 @@ sysctl_menu() {
   change_begin "内核网络参数加固" sysctl
   change_track "$SYSCTL_FILE" || { change_rollback "$CHG_ID"; return 1; }
   : >"$CHG_DIR/sysctl.prev"
+  sysctl_snapshot
   {
     echo "# 由 vhm 管理，可在 vhm [25] 中回滚"
     for p in "${SYSCTL_PARAMS[@]}"; do
       k=${p%%=*}
-      v=$(sysctl -n "$k" 2>/dev/null) || continue
+      [[ ${SYSCTL_VALUES[$k]+present} ]] || continue
+      v=${SYSCTL_VALUES[$k]}
       printf '%s=%s\n' "$k" "$v" >>"$CHG_DIR/sysctl.prev"
       echo "$p"
     done

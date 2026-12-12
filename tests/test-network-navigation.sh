@@ -196,7 +196,10 @@ wrong
 EOF
 [[ $(<"$T/update-writes") == 0 ]] || fail 'automatic update menu repeated or changed a confirmed action'
 [[ $(grep -c '========== 自动安全更新' "$T/output") == 2 ]] || fail 'automatic update submenu returned after an action'
-sysctl() { echo 0; }
+sysctl() {
+  local entry
+  for entry in "$@"; do printf '%s = 0\n' "$entry"; done
+}
 SYSCTL_FILE=$T/sysctl.conf
 expect_status "$VH_EXIT_MENU" sysctl_menu <<'EOF'
 bad

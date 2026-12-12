@@ -18,6 +18,34 @@ FW_CHAIN=1PANEL_BASIC
 UFW_DIR=${UFW_DIR:-/etc/ufw}
 FW_UNDO=""
 R_FAMILY=() R_POS=() R_RAW=() R_ID=() UFW_ROWS=()
+FWM_SNAPSHOT=0
+declare -A FWM_TABLE=()
+
+fw_menu_read() {
+  local family=$1 chain=$2 output
+  if [[ $FWM_SNAPSHOT == 1 ]]; then
+    [[ ${FWM_TABLE[$family]+present} ]] || return 1
+    output=$(awk -v chain="$chain" '($1 == "-N" || $1 == "-P" || $1 == "-A") && $2 == chain' <<<"${FWM_TABLE[$family]}")
+    [[ -n $output ]] || return 1
+    printf '%s\n' "$output"
+  else
+    vh_bounded 10 "$(family_bin "$family")" -w -S "$chain"
+  fi
+}
+
+fw_menu_snapshot() {
+  local family output
+  FWM_TABLE=()
+  for family in ipv4 ipv6; do
+    if output=$(vh_bounded 10 "$(family_bin "$family")" -w -S 2>/dev/null); then FWM_TABLE[$family]=$output; fi
+  done
+  FWM_SNAPSHOT=1
+  FW_DATA=()
+  FW_DATA[input]=$(fw_menu_read ipv4 INPUT 2>/dev/null) || true
+  FW_BACKEND=''
+  FW_SNAPSHOT=1
+  FW_BACKEND=$(fw_type)
+}
 
 record_undo() { # 记录撤销步骤；回滚执行时 FW_UNDO 为空，不再记录
   [[ -n $FW_UNDO ]] || return 0
@@ -55,7 +83,7 @@ firewall_dir() {
 }
 
 family_bin() { if [[ $1 == ipv6 ]]; then echo ip6tables; else echo iptables; fi; }
-have_family() { "$(family_bin "$1")" -w -S "$FW_CHAIN" >/dev/null 2>&1; }
+have_family() { fw_menu_read "$1" "$FW_CHAIN" >/dev/null 2>&1; }
 
 source_family() {
   python3 - "$1" <<'PY'
@@ -120,7 +148,7 @@ load_iptables_rules() { # 读取两个地址族的 1PANEL_BASIC 链，位置号�
   R_FAMILY=() R_POS=() R_RAW=() R_ID=()
   local family output line pos id re='--comment "?vhm:([0-9]{17})'
   for family in ipv4 ipv6; do
-    output=$("$(family_bin "$family")" -w -S "$FW_CHAIN" 2>/dev/null) || continue
+    output=$(fw_menu_read "$family" "$FW_CHAIN" 2>/dev/null) || continue
     pos=0
     while IFS= read -r line; do
       [[ $line == "-A $FW_CHAIN "* ]] || continue
@@ -359,7 +387,7 @@ show_iptables_chains() {
   local family chain output line mark found
   for family in ipv4 ipv6; do
     for chain in 1PANEL_BASIC_BEFORE 1PANEL_BASIC 1PANEL_BASIC_AFTER; do
-      output=$("$(family_bin "$family")" -w -S "$chain" 2>/dev/null) || continue
+      output=$(fw_menu_read "$family" "$chain" 2>/dev/null) || continue
       echo "  [$family · $chain]"
       found=0
       while IFS= read -r line; do
@@ -498,7 +526,10 @@ delete_rule() {
 
 menu() {
   local be choice rc
+  local FWM_SNAPSHOT=0 FW_SNAPSHOT=0 FW_BACKEND=''
+  local -A FWM_TABLE=() FW_DATA=()
   while true; do
+    fw_menu_snapshot
     be=$(backend)
     title "防火墙（$(backend_label "$be")）"
     if [[ $be == unsupported ]]; then
@@ -518,6 +549,7 @@ menu() {
     echo "规则直接写入 $(backend_label "$be")，与 1Panel 防火墙页面实时一致。"
     echo "  [1] 添加规则   [2] 删除 vhm 创建的规则   [3] 刷新   [0] 返回"
     choice=$(read_choice "请选择：" '0 1 2 3') || return "$(input_exit_status "$?" 0)"
+    FWM_SNAPSHOT=0 FW_SNAPSHOT=0
     rc=0
     case $choice in
       1) add_rule "$be" || rc=$? ;;

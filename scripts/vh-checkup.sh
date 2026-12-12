@@ -200,14 +200,15 @@ check_ssh() {
 # ---------- Fail2Ban ----------
 check_f2b() {
   title "Fail2Ban"
+  local status
   if ! command -v fail2ban-client >/dev/null 2>&1; then
     chk warn "Fail2Ban" "未安装" "在 [16] 安装并配置 SSH 防护" fail2ban "安装并配置 Fail2Ban"
-  elif ! systemctl is-active --quiet fail2ban; then
+  elif ! vh_systemctl is-active --quiet fail2ban; then
     chk bad "Fail2Ban" "已安装但未运行" "在 [16] 检查并应用配置" fail2ban "配置并启动 Fail2Ban"
-  elif ! fail2ban-client status sshd >/dev/null 2>&1; then
+  elif ! status=$(vh_bounded 5 fail2ban-client status sshd 2>/dev/null); then
     chk warn "Fail2Ban" "运行中，但没有 sshd 防护" "在 [16] 配置" fail2ban "配置 Fail2Ban SSH 防护"
   else
-    chk ok "Fail2Ban" "sshd 防护运行中，当前封禁 $(f2b_banned) 个 IP"
+    chk ok "Fail2Ban" "sshd 防护运行中，当前封禁 $(f2b_banned "$status") 个 IP"
   fi
 }
 
@@ -219,15 +220,18 @@ check_system() {
   if [[ -n $u0 ]]; then chk bad "UID 为 0 的账户" "root 以外：$u0" "确认来源，不认识的立即删除"; else chk ok "UID 为 0 的账户" "只有 root"; fi
   sudoers=$({ getent group sudo wheel 2>/dev/null || true; } | awk -F: '{ print $4 }' | tr ',' '\n' | sed '/^$/d' | sort -u | paste -sd' ')
   if [[ -n $sudoers ]]; then chk warn "sudo 用户" "$sudoers" "确认都是你认识的账户"; else chk ok "sudo 用户" "无（仅 root）"; fi
-  if [[ $(apt-config dump 2>/dev/null | sed -nE 's/^APT::Periodic::Unattended-Upgrade "([0-9]+)";/\1/p') =~ ^[1-9] ]] && systemctl is-enabled --quiet unattended-upgrades 2>/dev/null; then
+  if apt_auto_upgrades && vh_systemctl is-enabled --quiet unattended-upgrades 2>/dev/null; then
     chk ok "自动安全更新" "已启用"
   else
     chk warn "自动安全更新" "未启用" "在 [23] 启用"
   fi
   local bad=() p k want v checked=0
+  local -A SYSCTL_VALUES=()
+  sysctl_snapshot
   for p in "${SYSCTL_PARAMS[@]}"; do
     want=${p#*=} k=${p%%=*}
-    v=$(sysctl -n "$k" 2>/dev/null) || continue
+    [[ ${SYSCTL_VALUES[$k]+present} ]] || continue
+    v=${SYSCTL_VALUES[$k]}
     checked=$((checked + 1))
     [[ $v == "$want" ]] || bad+=("$k=$v")
   done

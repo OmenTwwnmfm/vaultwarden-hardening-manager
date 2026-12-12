@@ -7,7 +7,23 @@ f2b_reload() {
   vh_systemctl restart fail2ban
 }
 
-f2b_banned() { fail2ban-client status sshd 2>/dev/null | awk -F: '/Currently banned/ { gsub(/[[:space:]]/, "", $2); print $2 }'; }
+f2b_banned() {
+  local output
+  if (($#)); then output=$1; else output=$(vh_bounded 5 fail2ban-client status sshd 2>/dev/null) || return 1; fi
+  awk -F: '/Currently banned/ { gsub(/[[:space:]]/, "", $2); print $2 }' <<<"$output"
+}
+
+declare -A SYSCTL_VALUES=()
+sysctl_snapshot() {
+  local entry key separator value output keys=()
+  SYSCTL_VALUES=()
+  for entry in "${SYSCTL_PARAMS[@]}"; do keys+=("${entry%%=*}"); done
+  output=$(vh_bounded 10 sysctl "${keys[@]}" 2>/dev/null) || true
+  while read -r key separator value; do
+    [[ -n $key && $separator == = ]] || continue
+    SYSCTL_VALUES[$key]=$value
+  done <<<"$output"
+}
 
 f2b_sync_ssh_port() {
   command -v fail2ban-client >/dev/null 2>&1 || return 0

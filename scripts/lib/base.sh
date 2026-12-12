@@ -43,6 +43,12 @@ vh_docker() {
 }
 vh_systemctl() { SYSTEMD_PAGER='cat' vh_bounded 60 systemctl "$@"; }
 
+apt_auto_upgrades() {
+  local output pattern="^VHM_APT_VALUE='([0-9]+)'$"
+  output=$(vh_bounded 10 apt-config shell VHM_APT_VALUE APT::Periodic::Unattended-Upgrade 2>/dev/null) || return 1
+  [[ $output =~ $pattern && ${BASH_REMATCH[1]} =~ ^[1-9] ]]
+}
+
 vh_timing() {
   [[ ${VHM_TIMING:-0} == 1 ]] || return 0
   local started=$1 label=$2 ended=${EPOCHREALTIME/./}

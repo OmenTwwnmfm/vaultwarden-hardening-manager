@@ -17,6 +17,7 @@ export -f find stat
 
 cat >"$T/vh-common.sh" <<'SH'
 source "$CHECKUP_TEST_REPO/scripts/lib/base.sh"
+source "$CHECKUP_TEST_REPO/scripts/lib/fail2ban.sh"
 C_R='' C_G='' C_Y='' C_B='' C_D='' C_0=''
 VH_VERSION=test
 ROOT_KEYS="$CHECKUP_TEST_DIR/no-keys"
@@ -54,8 +55,8 @@ systemctl() {
 fail2ban-client() { [[ $* == 'status sshd' ]]; }
 f2b_banned() { echo 0; }
 getent() { :; }
-apt-config() { echo 'APT::Periodic::Unattended-Upgrade "1";'; }
-sysctl() { if [[ -f $CHECKUP_TEST_DIR/sysctl.done ]]; then echo 1; else echo 0; fi; }
+apt-config() { echo "VHM_APT_VALUE='1'"; }
+sysctl() { if [[ -f $CHECKUP_TEST_DIR/sysctl.done ]]; then echo 'net.ipv4.tcp_syncookies = 1'; else echo 'net.ipv4.tcp_syncookies = 0'; fi; }
 load_instance() { VW_CONTAINER=fixture; VW_DATA_DIR="$CHECKUP_TEST_DIR/data"; }
 vw_env_snapshot() { :; }
 vw_eff() {
