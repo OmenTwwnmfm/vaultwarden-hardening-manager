@@ -75,7 +75,9 @@ EOF
 
 # shellcheck disable=SC2317,SC2329
 panel_units() { echo 1panel.service; }
+service_stub_active=1
 systemctl() {
+  [[ $service_stub_active == 1 ]] || return 0
   if [[ $1 == is-active ]]; then echo active; else printf '%s\n' "$*" >>"$T/service-runs"; fi
 }
 expect_status "$VH_EXIT_MENU" service_menu <<'EOF'
@@ -110,7 +112,7 @@ no
 EOF
 grep -Fq '10m 内失败 4 次封禁 1d，白名单 192.0.2.1' "$T/output" || fail 'Fail2Ban setup lost previous accepted fields'
 [[ $(<"$F2B_JAIL") == $'[sshd]\nmaxretry = 5' ]] || fail 'Fail2Ban cancellation modified configuration'
-systemctl() { return 0; }
+service_stub_active=0
 expect_status "$VH_EXIT_MENU" manage <<'EOF'
 
 bad
