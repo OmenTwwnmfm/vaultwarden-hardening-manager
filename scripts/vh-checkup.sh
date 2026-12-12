@@ -375,7 +375,7 @@ summary() {
 }
 
 checkup_actions() {
-  local choice i choices rc
+  local choice i choices rc action
   ((${#FIX_IDS[@]})) || return 0
   echo
   if [[ ${VH_MENU_MODE:-0} == 1 ]]; then
@@ -400,11 +400,12 @@ checkup_actions() {
     fi
     [[ $choice == 0 ]] && return 0
     rc=0
-    run_checkup_action "${FIX_IDS[$((choice - 1))]}" || rc=$?
+    action=${FIX_IDS[$((choice - 1))]}
+    run_checkup_action "$action" || rc=$?
     case $rc in
       90|91) return "$rc" ;;
     esac
-    refresh_checkup_actions
+    refresh_checkup_actions "$action" || return 1
   done
   log_info '没有其他可在此菜单处理的项目。'
 }
@@ -422,14 +423,32 @@ run_checkup_action() {
 }
 
 refresh_checkup_actions() {
-  local checkup_refresh=1 N_OK=0 N_WARN=0 N_BAD=0
+  local checkup_refresh=1 N_OK=0 N_WARN=0 N_BAD=0 function index position=-1
+  local old_ids=("${FIX_IDS[@]}") old_labels=("${FIX_LABELS[@]}") retained_ids=() retained_labels=()
+  case ${1:-} in
+    ssh-x11) function=check_ssh ;;
+    fail2ban) function=check_f2b ;;
+    sysctl) function=check_system ;;
+    vw-signups | vw-admin | vw-domain | vw-permissions) function=check_vw ;;
+    *) return 1 ;;
+  esac
+  for index in "${!old_ids[@]}"; do
+    case $function:${old_ids[$index]} in
+      check_ssh:ssh-* | check_f2b:fail2ban | check_system:sysctl | check_vw:vw-*)
+        ((position >= 0)) || position=${#retained_ids[@]}
+        ;;
+      *) retained_ids+=("${old_ids[$index]}"); retained_labels+=("${old_labels[$index]}") ;;
+    esac
+  done
+  ((position >= 0)) || position=${#retained_ids[@]}
   FIX_IDS=() FIX_LABELS=()
-  {
-    check_ssh
-    check_f2b
-    check_system
-    check_vw
-  } >/dev/null
+  if ! "$function" >/dev/null; then
+    FIX_IDS=("${old_ids[@]}") FIX_LABELS=("${old_labels[@]}")
+    log_err '修复后复查失败，请重新运行体检'
+    return 1
+  fi
+  FIX_IDS=("${retained_ids[@]:0:position}" "${FIX_IDS[@]}" "${retained_ids[@]:position}")
+  FIX_LABELS=("${retained_labels[@]:0:position}" "${FIX_LABELS[@]}" "${retained_labels[@]:position}")
 }
 
 CHECKUP_STAGES=(ports docker ssh fail2ban system panel vaultwarden)
@@ -472,10 +491,14 @@ checkup_parallel() (
 
 full_checkup() {
   N_OK=0 N_WARN=0 N_BAD=0 FIX_IDS=() FIX_LABELS=()
-  local stage_index result=0 ok warn bad fix_index existing duplicate
+  local stage_index result=0 ok warn bad fix_index existing duplicate serial=${VHM_CHECKUP_SERIAL:-auto} processors
   local CHECKUP_RESULT
   local -a collected_ids=() collected_labels=()
-  if [[ ${VHM_CHECKUP_SERIAL:-0} == 1 ]]; then
+  if [[ $serial == auto ]]; then
+    processors=$(vh_bounded 5 nproc 2>/dev/null) || processors=1
+    if [[ $processors =~ ^[0-9]+$ ]] && ((processors > 1)); then serial=0; else serial=1; fi
+  fi
+  if [[ $serial == 1 ]]; then
     for stage_index in "${!CHECKUP_STAGES[@]}"; do
       vh_measure "${CHECKUP_STAGES[$stage_index]}" "${CHECKUP_FUNCTIONS[$stage_index]}" || result=1
     done

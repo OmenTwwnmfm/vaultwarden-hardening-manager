@@ -25,6 +25,15 @@ VHM_CHECKUP_SERIAL=0 full_checkup >"$test_dir/parallel"
 diff -u "$test_dir/serial" "$test_dir/parallel" || fail 'output order changed'
 [[ $N_WARN == 7 && $N_BAD == 0 && $N_OK == 0 ]] || fail 'parallel counts'
 [[ ${FIX_IDS[*]} == "${serial_ids[*]}" && ${FIX_LABELS[*]} == "${serial_labels[*]}" ]] || fail 'repair items changed'
+nproc() { echo 1; }
+check_ports() { printf '%s\n' "$BASHPID" >"$test_dir/worker-pid"; probe_stage ports; }
+full_checkup >"$test_dir/automatic"
+diff -u "$test_dir/serial" "$test_dir/automatic" || fail 'single CPU automatic output changed'
+[[ $(<"$test_dir/worker-pid") == "$BASHPID" ]] || fail 'single CPU used parallel workers'
+nproc() { echo 2; }
+full_checkup >"$test_dir/automatic"
+diff -u "$test_dir/parallel" "$test_dir/automatic" || fail 'multiple CPU automatic output changed'
+[[ $(<"$test_dir/worker-pid") != "$BASHPID" ]] || fail 'multiple CPUs did not use parallel workers'
 check_docker() { return 3; }
 if VHM_CHECKUP_SERIAL=0 full_checkup >"$test_dir/failed" 2>&1; then
   fail 'worker failure reported success'
