@@ -24,6 +24,7 @@ SYSCTL_PARAMS=(net.ipv4.tcp_syncookies=1)
 need_root() { :; }
 python3() { if [[ ${1:-} == -c ]]; then command python3 "$@"; else cat >/dev/null; fi; }
 fw_type() { echo none; }
+fw_snapshot() { :; }
 fw_label() { echo fixture; }
 ss() { :; }
 hostname() { :; }

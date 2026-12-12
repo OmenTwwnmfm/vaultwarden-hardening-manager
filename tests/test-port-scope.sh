@@ -7,6 +7,7 @@ trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin"
 cat >"$T/bin/iptables" <<'SH'
 #!/usr/bin/env bash
+[[ -z ${FW_CALL_LOG:-} ]] || printf '%s\n' "$*" >>"$FW_CALL_LOG"
 case "$*" in
   "-w -S INPUT") echo '-A INPUT -j 1PANEL_BASIC' ;;
   *1PANEL_BASIC_BEFORE)
@@ -56,6 +57,23 @@ expect none 10099 tcp
 expect none 22 tcp
 expect none 9000 tcp
 expect none 10098 udp
+declare -A FW_DATA=()
+export FW_CALL_LOG="$T/firewall-calls"
+fw_snapshot
+for ((iteration = 0; iteration < 10; iteration++)); do
+  expect all 10098 tcp
+  expect limited 8443 tcp
+  expect limited 9443 tcp
+  expect none 9000 tcp
+done
+[[ $(wc -l <"$FW_CALL_LOG") == 4 ]] || { echo 'FAIL snapshot repeated external firewall reads'; fail=1; }
+FW_DATA[1PANEL_BASIC_BEFORE]='-A 1PANEL_BASIC_BEFORE -p tcp --dport 10098 -j DROP'
+expect none 10098 tcp
+wait_port_allowed 10098 >/dev/null || { echo 'FAIL mutation confirmation used stale snapshot'; fail=1; }
+[[ $(wc -l <"$FW_CALL_LOG") -gt 4 ]] || { echo 'FAIL live confirmation did not query firewall'; fail=1; }
+fw_snapshot
+expect all 10098 tcp
+FW_SNAPSHOT=0
 report=$(bash scripts/vh-checkup.sh ports)
 [[ $report == *'10098/tcp(demo)'* ]] || { echo "FAIL 本机监听掩盖了同端口的对外监听"; fail=1; }
 [[ $(fw_label firewalld) == firewalld ]] || { echo "FAIL 显式防火墙后端显示错误"; fail=1; }

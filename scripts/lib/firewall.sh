@@ -6,19 +6,58 @@
 # 防火墙规则由 1Panel 和 vhm [15] 共同管理，两者读写同一后端。1Panel（iptables）使用 1PANEL_BASIC_BEFORE / 1PANEL_BASIC /
 # 1PANEL_BASIC_AFTER 三条链挂在 INPUT 上；系统端口放行通常在 BEFORE，用户规则在 BASIC，AFTER 末尾默认丢弃其余 TCP/UDP。
 ufw_run() { LANGUAGE=en_US:en LC_ALL=C ufw "$@"; }
+FW_SNAPSHOT=0
+declare -A FW_DATA=()
+fw_read() {
+  local key=$1
+  shift
+  if [[ $FW_SNAPSHOT == 1 && ${FW_DATA[$key]+present} ]]; then
+    printf '%s\n' "${FW_DATA[$key]}"
+  else
+    "$@"
+  fi
+}
+
+fw_snapshot() {
+  FW_SNAPSHOT=0
+  FW_BACKEND=''
+  FW_DATA=()
+  FW_DATA[input]=$(vh_bounded 10 iptables -w -S INPUT 2>/dev/null) || true
+  if [[ ${FW_DATA[input]} != *'-j 1PANEL_BASIC'* ]] && command -v ufw >/dev/null 2>&1; then
+    FW_DATA[ufw]=$(LANGUAGE=en_US:en LC_ALL=C vh_bounded 10 ufw status 2>/dev/null) || true
+  fi
+  FW_SNAPSHOT=1
+  FW_BACKEND=$(fw_type)
+  case $FW_BACKEND in
+    1panel-iptables)
+      local chain
+      for chain in 1PANEL_BASIC_BEFORE 1PANEL_BASIC 1PANEL_BASIC_AFTER; do
+        FW_DATA[$chain]=$(vh_bounded 10 iptables -w -S "$chain" 2>/dev/null) || true
+      done
+      ;;
+    ufw) : ;;
+    firewalld)
+      FW_DATA[ports]=$(vh_bounded 10 firewall-cmd --list-ports 2>/dev/null) || true
+      FW_DATA[services]=$(vh_bounded 10 firewall-cmd --list-services 2>/dev/null) || true
+      FW_DATA[rich]=$(vh_bounded 10 firewall-cmd --list-rich-rules 2>/dev/null) || true
+      ;;
+  esac
+}
+
 fw_type() {
+  if [[ $FW_SNAPSHOT == 1 && -n ${FW_BACKEND:-} ]]; then printf '%s\n' "$FW_BACKEND"; return 0; fi
   local nft_rules=""
   # 1Panel 的 iptables 后端优先：只要 INPUT 仍跳到 1PANEL_BASIC，vhm 就应与 1Panel 页面保持一致
-  if command -v iptables >/dev/null 2>&1 && out_match '-j 1PANEL_BASIC' iptables -w -S INPUT; then
+  if command -v iptables >/dev/null 2>&1 && out_match '-j 1PANEL_BASIC' fw_read input vh_bounded 10 iptables -w -S INPUT; then
     echo 1panel-iptables
-  elif command -v ufw >/dev/null 2>&1 && out_match 'Status: active' ufw_run status; then
+  elif command -v ufw >/dev/null 2>&1 && out_match 'Status: active' fw_read ufw ufw_run status; then
     echo ufw
   elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
     echo firewalld
   elif command -v nft >/dev/null 2>&1 && nft_rules=$(nft list ruleset 2>/dev/null) &&
     grep -Eq 'type[[:space:]]+filter[[:space:]]+hook[[:space:]]+input[[:space:]]' <<<"$nft_rules"; then
     if grep -Eq '1panel|1PANEL' <<<"$nft_rules"; then echo 1panel-nftables; else echo nftables; fi
-  elif command -v iptables >/dev/null 2>&1 && out_match '^-P INPUT DROP' iptables -w -S INPUT; then
+  elif command -v iptables >/dev/null 2>&1 && out_match '^-P INPUT DROP' fw_read input vh_bounded 10 iptables -w -S INPUT; then
     echo iptables
   else
     echo none
@@ -44,15 +83,15 @@ port_scope() {
   case $(fw_type) in
     none) echo all ;;
     ufw)
-      rules=$(ufw_run status 2>/dev/null | grep -E "^$p(/$proto)?[[:space:]]" | grep ALLOW || true)
+      rules=$(fw_read ufw ufw_run status 2>/dev/null | grep -E "^$p(/$proto)?[[:space:]]" | grep ALLOW || true)
       if [[ -z $rules ]]; then echo none; elif grep -q 'ALLOW.*Anywhere' <<<"$rules"; then echo all; else echo limited; fi
       ;;
     firewalld)
-      if out_match "(^| )$p/$proto( |$)" firewall-cmd --list-ports; then
+      if out_match "(^| )$p/$proto( |$)" fw_read ports vh_bounded 10 firewall-cmd --list-ports; then
         echo all
-      elif [[ $p == 22 && $proto == tcp ]] && out_match '(^| )ssh( |$)' firewall-cmd --list-services; then
+      elif [[ $p == 22 && $proto == tcp ]] && out_match '(^| )ssh( |$)' fw_read services vh_bounded 10 firewall-cmd --list-services; then
         echo all
-      elif out_match "port=\"$p\" protocol=\"$proto\"" firewall-cmd --list-rich-rules; then
+      elif out_match "port=\"$p\" protocol=\"$proto\"" fw_read rich vh_bounded 10 firewall-cmd --list-rich-rules; then
         echo limited
       else
         echo none
@@ -61,7 +100,7 @@ port_scope() {
     1panel-iptables)
       # 按 INPUT 中的实际匹配顺序检查三条 1Panel 链；ESTABLISHED/loopback 不算新连接放行
       rules=$(for chain in 1PANEL_BASIC_BEFORE 1PANEL_BASIC 1PANEL_BASIC_AFTER; do
-        iptables -w -S "$chain" 2>/dev/null || true
+        fw_read "$chain" vh_bounded 10 iptables -w -S "$chain" 2>/dev/null || true
       done | awk -v p="$p" -v proto="$proto" '
         /^-A / {
           if ($0 ~ / -i lo( |$)/) next
@@ -123,6 +162,7 @@ port_allowed() { # 0=已放行 1=未放行 2=无法判断
 
 # 修改端口前确认防火墙已放行；未放行时提示到 1Panel 放行
 wait_port_allowed() {
+  local FW_SNAPSHOT=0
   local p=$1 rc a
   while true; do
     rc=0

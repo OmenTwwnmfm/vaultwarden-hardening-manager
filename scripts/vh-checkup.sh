@@ -40,6 +40,9 @@ public_addr() { [[ $1 == 0.0.0.0 || $1 == '*' || $1 == '[::]' || $1 == :: || $1 
 # 防火墙规则由 1Panel 管理，这里只看「监听在所有地址上的端口」在防火墙中是否对所有 IP 放行
 check_ports() {
   title "端口暴露"
+  local FW_SNAPSHOT=0 FW_BACKEND=''
+  local -A FW_DATA=()
+  fw_snapshot
   local fw proto addr host port proc open=() limited=() blocked=() unknown=()
   local -A seen=()
   fw=$(fw_type)
@@ -248,6 +251,9 @@ check_system() {
 check_panel() {
   panel_installed || return 0
   title "1Panel 面板"
+  local FW_SNAPSHOT=0 FW_BACKEND=''
+  local -A FW_DATA=()
+  fw_snapshot
   local url port entrance
   url=$(panel_url)
   if [[ -z $url ]]; then
