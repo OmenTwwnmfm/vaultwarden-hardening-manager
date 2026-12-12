@@ -3,6 +3,80 @@
 # Vaultwarden 实例识别、配置读写与备份提示；由 vh-common.sh 加载，不要单独执行
 
 # ---------- Vaultwarden 实例 ----------
+VW_READ_SNAPSHOT=0
+VW_CFG_READY=0
+declare -A VW_INSPECT_DATA=() VW_CFG_DATA=()
+
+vw_inspect_read() {
+  local container inspected field offset key
+  local -A seen=()
+  local records=()
+  if [[ $VW_READ_SNAPSHOT == 1 && $# == 1 && ${VW_INSPECT_DATA[$1:present]:-} == 1 ]]; then return 0; fi
+  inspected=$(vh_docker inspect "$@" 2>/dev/null) || return $?
+  mapfile -d '' -t records < <(printf '%s' "$inspected" | python3 -c '
+import json, sys
+try:
+    rows = []
+    data = json.load(sys.stdin)
+    if not isinstance(data, list):
+        raise ValueError()
+    for item in data:
+        config, state = item["Config"], item["State"]
+        source = "".join(mount["Source"] for mount in item["Mounts"] if mount["Destination"] == "/data")
+        health = state.get("Health", {}).get("Status", "")
+        row = [item["Id"], item["Name"].removeprefix("/"), source, config["Image"],
+               "\n".join(config.get("Env") or []), state["Status"], health]
+        if not all(isinstance(value, str) and "\0" not in value for value in row):
+            raise ValueError()
+        rows.extend(row)
+    sys.stdout.write("\0".join(rows + ["VHM_INSPECT_OK"]) + "\0")
+except (ValueError, KeyError, TypeError, AttributeError):
+    sys.exit(1)
+')
+  ((${#records[@]} > 0 && (${#records[@]} - 1) % 7 == 0)) || return 1
+  [[ ${records[-1]} == VHM_INSPECT_OK ]] || return 1
+  local fields=(id name source image env state health)
+  for ((offset = 0; offset < ${#records[@]} - 1; offset += 7)); do
+    for container in "${records[offset]}" "${records[offset + 1]}"; do
+      [[ -n $container ]] || return 1
+      VW_INSPECT_DATA[$container:present]=1
+      seen[$container]=1
+      for key in "${!fields[@]}"; do
+        field=${fields[key]}
+        VW_INSPECT_DATA[$container:$field]=${records[offset + key]}
+      done
+    done
+  done
+  for container in "$@"; do [[ ${seen[$container]:-} == 1 ]] || return 1; done
+}
+
+vw_cfg_snapshot() {
+  local records=() offset
+  VW_CFG_DATA=()
+  VW_CFG_READY=1
+  mapfile -d '' -t records < <(python3 - "$VW_DATA_DIR/config.json" <<'PY' 2>/dev/null
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as stream:
+        data = json.load(stream)
+    values = []
+    for key, value in data.items():
+        if value is not None:
+            text = str(value).lower() if isinstance(value, bool) else str(value)
+            if "\0" not in key:
+                values.extend([key, text.replace("\0", "")])
+    sys.stdout.write("\0".join(values + ["VHM_CONFIG_OK"]) + "\0")
+except (OSError, ValueError, AttributeError):
+    sys.exit(1)
+PY
+)
+  ((${#records[@]} > 0 && ${#records[@]} % 2 == 1)) || return 0
+  [[ ${records[-1]} == VHM_CONFIG_OK ]] || return 0
+  for ((offset = 0; offset < ${#records[@]} - 1; offset += 2)); do
+    VW_CFG_DATA[cfg:${records[offset]}]=${records[offset + 1]}
+  done
+}
+
 # 敏感路径：SQLite WAL/SHM 会重建，通过收紧数据目录保护；不单独改模式。
 vw_permissions_names() {
   printf '%s\n' db.sqlite3 config.json rsa_key.pem rsa_key.pub.pem rsa_key.der rsa_key.pub.der attachments sends
@@ -23,15 +97,16 @@ detect_instance() {
   local wanted=${1:-}
   local ids=()
   local listing
-  listing=$(vh_docker ps -a --format '{{.ID}}' 2>/dev/null) || { log_err '无法列出 Docker 容器（失败或超时）'; return 2; }
+  listing=$(vh_docker ps -a --no-trunc --format '{{.ID}}' 2>/dev/null) || { log_err '无法列出 Docker 容器（失败或超时）'; return 2; }
   [[ -z $listing ]] || mapfile -t ids <<<"$listing"
   local cands=() id src name img
+  if ((${#ids[@]})); then vw_inspect_read "${ids[@]}" || return 2; fi
   for id in "${ids[@]}"; do
-    src=$(vh_docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$id" 2>/dev/null) || return 2
+    src=${VW_INSPECT_DATA[$id:source]}
     [[ -n "$src" ]] || continue
-    img=$(vh_docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null) || return 2
+    img=${VW_INSPECT_DATA[$id:image]}
     [[ ${img,,} == *vaultwarden* ]] || continue
-    name=$(vh_docker inspect -f '{{.Name}}' "$id") || return 2
+    name=${VW_INSPECT_DATA[$id:name]}
     name=${name#/}
     cands+=("$name|$src")
   done
@@ -76,7 +151,7 @@ load_instance() {
     # 已保存的配对也要复检挂载关系：容器名可能被其他应用复用，
     # 若它没有把该目录挂载为 /data，按数据目录重新识别而不是直接信任。
     local mounted status=0
-    mounted=$(vh_docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$VW_CONTAINER" 2>/dev/null) || status=$?
+    vw_inspect_read "$VW_CONTAINER" || status=$?
     if ((status != 0)); then
       if [[ $status == 124 || $status == 137 ]]; then
         log_err '检查 Vaultwarden 容器超时，请检查 Docker 服务后重试'
@@ -85,6 +160,7 @@ load_instance() {
       detect_instance "$VW_DATA_DIR" || return $?
       return 0
     fi
+    mounted=${VW_INSPECT_DATA[$VW_CONTAINER:source]}
     if [[ "$mounted" != "$VW_DATA_DIR" ]]; then
       log_warn "已保存的容器 $VW_CONTAINER 未把 $VW_DATA_DIR 挂载为 /data，按数据目录重新识别"
       detect_instance "$VW_DATA_DIR" || return $?
@@ -94,11 +170,13 @@ load_instance() {
 
 vw_env_snapshot() {
   VW_ENV_SNAPSHOT_CONTAINER=''
-  VW_ENV_SNAPSHOT=$(vh_docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$VW_CONTAINER" 2>/dev/null) || {
+  vw_inspect_read "$VW_CONTAINER" || {
     log_err '无法读取 Vaultwarden 容器配置（失败或超时）'
     return 1
   }
+  VW_ENV_SNAPSHOT=${VW_INSPECT_DATA[$VW_CONTAINER:env]}
   VW_ENV_SNAPSHOT_CONTAINER=$VW_CONTAINER
+  if [[ $VW_READ_SNAPSHOT == 1 ]]; then vw_cfg_snapshot; fi
 }
 
 vw_env() { # 读取容器环境变量（只读）
@@ -112,6 +190,11 @@ vw_env() { # 读取容器环境变量（只读）
 }
 
 vw_cfg() { # 读取 /data/config.json 键（/admin 保存的设置，优先于环境变量）
+  if [[ $VW_READ_SNAPSHOT == 1 && $VW_CFG_READY == 1 ]]; then
+    [[ ${VW_CFG_DATA[cfg:$1]+present} ]] || return 1
+    printf '%s\n' "${VW_CFG_DATA[cfg:$1]}"
+    return 0
+  fi
   local f="$VW_DATA_DIR/config.json"
   [[ -r "$f" ]] || return 1
   python3 - "$f" "$1" <<'PY' 2>/dev/null

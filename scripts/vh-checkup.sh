@@ -280,6 +280,8 @@ check_panel() {
 
 # ---------- Vaultwarden ----------
 check_vw() {
+  local VW_READ_SNAPSHOT=1 VW_CFG_READY=0
+  local -A VW_INSPECT_DATA=() VW_CFG_DATA=()
   title "Vaultwarden"
   if ! load_instance >/dev/null 2>&1; then
     chk warn "实例" "未识别" "运行 [01] 首次配置"

@@ -27,19 +27,19 @@ onoff() { [[ $1 == true ]] && echo 开启 || echo 关闭; }
 
 vw_version() {
   vh_bounded 10 docker exec "$VW_CONTAINER" /vaultwarden --version 2>/dev/null | awk '{ print $NF }' ||
-    vh_docker inspect -f '{{.Config.Image}}' "$VW_CONTAINER" 2>/dev/null
+    { vw_inspect_read "$VW_CONTAINER" && printf '%s\n' "${VW_INSPECT_DATA[$VW_CONTAINER:image]}"; }
 }
 
 show_status() {
+  local VW_READ_SNAPSHOT=1 VW_CFG_READY=0
+  local -A VW_INSPECT_DATA=() VW_CFG_DATA=()
   need_instance
   local VW_ENV_SNAPSHOT VW_ENV_SNAPSHOT_CONTAINER
   vw_env_snapshot || return 1
   title "Vaultwarden 状态"
   local health
-  health=$(vh_docker inspect -f '{{.State.Status}}{{if .State.Health}} / {{.State.Health.Status}}{{end}}' "$VW_CONTAINER" 2>/dev/null) || {
-    log_err '无法读取 Vaultwarden 容器状态（失败或超时）'
-    return 1
-  }
+  health=${VW_INSPECT_DATA[$VW_CONTAINER:state]}
+  [[ -z ${VW_INSPECT_DATA[$VW_CONTAINER:health]} ]] || health+=" / ${VW_INSPECT_DATA[$VW_CONTAINER:health]}"
   printf '  %-16s %s\n' "容器" "$VW_CONTAINER（$health）"
   printf '  %-16s %s\n' "数据目录" "$VW_DATA_DIR"
   printf '  %-16s %s\n' "版本" "$(vw_version)"

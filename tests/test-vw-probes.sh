@@ -16,15 +16,28 @@ docker() {
     timeout) return 124 ;;
     missing)
       if [[ $1 == inspect && ${*: -1} == fixture ]]; then return 1; fi ;;
-    env-failure)
-      [[ ${3:-} != *'.Config.Env'* ]] || return 124 ;;
+    invalid-json)
+      if [[ $1 == inspect ]]; then echo '{}'; return 0; fi ;;
     exec-timeout)
       if [[ $1 == inspect ]]; then echo running; return 0; fi
       return 124 ;;
   esac
   if [[ $1 == ps ]]; then
+    [[ $* == *--no-trunc* ]] || fail 'discovery requested truncated container IDs'
     printf '%s\n' recreated
   elif [[ $1 == inspect ]]; then
+    if [[ ${2:-} != -f ]]; then
+      python3 - "${*: -1}" "$test_dir/data" <<'PY'
+import json, sys
+container, source = sys.argv[1:]
+print(json.dumps([{"Id": container, "Name": "/" + container,
+    "Mounts": [{"Destination": "/data", "Source": source}],
+    "Config": {"Image": "vaultwarden/server:alpine", "Env": [
+        "DOMAIN=https://vault.example.test/Case", "SIGNUPS_ALLOWED=false"]},
+    "State": {"Status": "running", "Health": {"Status": "healthy"}}}]))
+PY
+      return
+    fi
     case ${3:-} in
       *'.Config.Env'*) printf 'DOMAIN=https://vault.example.test/Case\nSIGNUPS_ALLOWED=false\n' ;;
       *'.Mounts'*) printf '%s\n' "$test_dir/data" ;;
@@ -59,15 +72,35 @@ check_snapshot
 check_snapshot
 [[ $(wc -l <"$test_dir/calls") == 2 ]] || fail 'later status used stale environment'
 : >"$test_dir/calls"
-probe_mode=env-failure
-show_status >"$test_dir/screen" 2>&1 && fail 'failed environment probe reported successful status'
-[[ $(wc -l <"$test_dir/calls") == 2 ]] || fail 'failed status retried fields individually'
-[[ $(<"$test_dir/screen") == *'失败或超时'* ]] || fail 'failed status gave no useful error'
+probe_mode=invalid-json
+(show_status) >"$test_dir/screen" 2>&1 && fail 'invalid inspection reported successful status'
+[[ $(wc -l <"$test_dir/calls") == 3 ]] || fail 'invalid inspection did not stop after rediscovery'
+[[ $(<"$test_dir/screen") == *'未能确定 Vaultwarden 实例'* ]] || fail 'failed status gave no useful error'
 source scripts/vh-checkup.sh
 : >"$test_dir/calls"
 output=$(check_vw 2>&1)
-[[ $output == *'查询失败或超时，无法判断 Vaultwarden 设置'* && $output != *'后台 /admin'* ]] || fail 'failed checkup reported defaults'
-[[ $(wc -l <"$test_dir/calls") == 2 ]] || fail 'failed checkup retried fields individually'
+[[ $output == *'未识别'* && $output != *'后台 /admin'* ]] || fail 'failed checkup reported defaults'
+[[ $(wc -l <"$test_dir/calls") == 3 ]] || fail 'failed checkup did not stop after rediscovery'
+probe_mode=normal
+: >"$test_dir/calls"
+printf '{"admin_token":"","signups_allowed":false,"domain":null}\n' >"$VW_DATA_DIR/config.json"
+read_combined() {
+  local VW_READ_SNAPSHOT=1 VW_CFG_READY=0
+  local -A VW_INSPECT_DATA=() VW_CFG_DATA=()
+  local VW_ENV_SNAPSHOT VW_ENV_SNAPSHOT_CONTAINER
+  load_instance || fail 'read context rejected configured instance'
+  vw_env_snapshot || fail 'combined snapshot failed'
+  [[ $(vw_cfg admin_token) == '' ]] || fail 'empty string was lost'
+  vw_cfg_has admin_token || fail 'empty string treated as missing'
+  vw_cfg_has domain && fail 'null treated as configured'
+  vw_cfg_has missing && fail 'missing key treated as configured'
+  [[ $(vw_eff signups_allowed SIGNUPS_ALLOWED true) == false ]] || fail 'boolean changed'
+  [[ $(vw_eff domain DOMAIN '') == https://vault.example.test/Case ]] || fail 'null blocked environment'
+}
+read_combined
+[[ $(wc -l <"$test_dir/calls") == 1 ]] || fail 'read operation repeated full inspection'
+read_combined
+[[ $(wc -l <"$test_dir/calls") == 2 ]] || fail 'later operation kept stale inspection'
 probe_mode=timeout
 : >"$test_dir/calls"
 vw_health_wait && fail 'failed health inspection accepted'

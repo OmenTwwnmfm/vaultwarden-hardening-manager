@@ -139,6 +139,8 @@ auto_update_source() { # 每次启动菜单时按 AUTO_UPDATE 检查一次
 # 状态面板：每项都容错，读不到就显示「未知」
 status_args() {
   local started=${EPOCHREALTIME/./}
+  local VW_READ_SNAPSHOT=1 VW_CFG_READY=0
+  local -A VW_INSPECT_DATA=() VW_CFG_DATA=()
   local port tfa pa pk f2b login_user ssh_view methods vw="未识别" panel="未安装"
   local VW_ENV_SNAPSHOT VW_ENV_SNAPSHOT_CONTAINER
   if ! login_user=$(ssh_login_user); then

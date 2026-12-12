@@ -99,6 +99,22 @@ docker() {
     [[ ${fixture_multiple:-0} == 1 ]] && printf '%s\n' other-id
     return 0
   elif [[ $1 == inspect ]]; then
+    if [[ ${2:-} != -f ]]; then
+      shift
+      python3 - "$VW_DATA_DIR" "${OTHER_DATA_DIR:-$VW_DATA_DIR}" "$@" <<'PY'
+import json, sys
+selected, other, *containers = sys.argv[1:]
+rows = []
+for container in containers:
+    primary = container in ("fixture-id", "fixture")
+    rows.append({"Id": container, "Name": "/fixture-container" if primary else "/other-container",
+        "Mounts": [{"Destination": "/data", "Source": selected if primary else other}],
+        "Config": {"Image": "vaultwarden/server:alpine", "Env": []},
+        "State": {"Status": "running", "Health": {"Status": "healthy"}}})
+print(json.dumps(rows))
+PY
+      return
+    fi
     [[ ${2:-} == -f ]] || return 0
     case ${3:-} in
       *'.Mounts'*)
