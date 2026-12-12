@@ -341,6 +341,19 @@ with_lock_wait() {
 # 2. argon2 哈希
 # 3. 40 位以上的随机串；不以 / 开头，因此绝对路径与 URL 路径不受影响
 redact() {
+  local text="$*" lower
+  lower=${text,,}
+  if [[ $lower != *token* && $lower != *password* && $lower != *passwd* &&
+    $lower != *secret* && $lower != *key* && $text != *'$argon2'* && $text != *://* &&
+    ! $text =~ [A-Za-z0-9+/_-]{40} && ! $text =~ ^[[:space:]]*[-0-9\"tfnIN\{\[] ]]; then
+    while [[ $text == *$'\n' ]]; do text=${text%$'\n'}; done
+    printf '%s\n' "$text"
+    return 0
+  fi
+  _redact_python "$@"
+}
+
+_redact_python() {
   python3 -c '
 import json, re, sys
 text = sys.stdin.read()
