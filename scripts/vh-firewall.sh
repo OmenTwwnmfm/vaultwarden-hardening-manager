@@ -419,7 +419,7 @@ show_rules() {
         return 1
       fi
       local ruleset
-      ruleset=$(nft -nn list ruleset 2>&1) || { printf '%s\n' "$ruleset" | sed 's/^/    /'; return 1; }
+      ruleset=$(vh_bounded 10 nft -nn list ruleset 2>&1) || { printf '%s\n' "$ruleset" | sed 's/^/    /'; return 1; }
       if [[ -z $ruleset ]]; then echo '    （空）'; else printf '%s\n' "$ruleset" | sed 's/^/    /'; fi
       ;;
   esac

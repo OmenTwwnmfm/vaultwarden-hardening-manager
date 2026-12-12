@@ -5,7 +5,7 @@
 # ---------- 防火墙 / Fail2Ban / sysctl ----------
 # 防火墙规则由 1Panel 和 vhm [15] 共同管理，两者读写同一后端。1Panel（iptables）使用 1PANEL_BASIC_BEFORE / 1PANEL_BASIC /
 # 1PANEL_BASIC_AFTER 三条链挂在 INPUT 上；系统端口放行通常在 BEFORE，用户规则在 BASIC，AFTER 末尾默认丢弃其余 TCP/UDP。
-ufw_run() { LANGUAGE=en_US:en LC_ALL=C ufw "$@"; }
+ufw_run() { LANGUAGE=en_US:en LC_ALL=C vh_bounded 30 ufw "$@"; }
 FW_SNAPSHOT=0
 declare -A FW_DATA=()
 fw_read() {
@@ -52,9 +52,9 @@ fw_type() {
     echo 1panel-iptables
   elif command -v ufw >/dev/null 2>&1 && out_match 'Status: active' fw_read ufw ufw_run status; then
     echo ufw
-  elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+  elif command -v firewall-cmd >/dev/null 2>&1 && vh_bounded 10 firewall-cmd --state >/dev/null 2>&1; then
     echo firewalld
-  elif command -v nft >/dev/null 2>&1 && nft_rules=$(nft list ruleset 2>/dev/null) &&
+  elif command -v nft >/dev/null 2>&1 && nft_rules=$(vh_bounded 10 nft list ruleset 2>/dev/null) &&
     grep -Eq 'type[[:space:]]+filter[[:space:]]+hook[[:space:]]+input[[:space:]]' <<<"$nft_rules"; then
     if grep -Eq '1panel|1PANEL' <<<"$nft_rules"; then echo 1panel-nftables; else echo nftables; fi
   elif command -v iptables >/dev/null 2>&1 && out_match '^-P INPUT DROP' fw_read input vh_bounded 10 iptables -w -S INPUT; then
@@ -199,15 +199,15 @@ wait_port_allowed() {
 
 # 1Panel v2 的 Docker 端口访问控制（docker_guard）：nftables 表 nft_1panel_docker 或 iptables 链 1PANEL_DOCKER*
 docker_guard_on() {
-  { command -v nft >/dev/null 2>&1 && out_match nft_1panel_docker nft list tables; } ||
-    { command -v iptables >/dev/null 2>&1 && out_match 1PANEL_DOCKER iptables -w -S; }
+  { command -v nft >/dev/null 2>&1 && out_match nft_1panel_docker vh_bounded 10 nft list tables; } ||
+    { command -v iptables >/dev/null 2>&1 && out_match 1PANEL_DOCKER vh_bounded 10 iptables -w -S; }
 }
 
 # 只读列出 1Panel（iptables）三条链的端口规则：链 动作 协议 端口 来源
 panel_fw_rules() {
   local chain out
   for chain in 1PANEL_BASIC_BEFORE 1PANEL_BASIC 1PANEL_BASIC_AFTER; do
-    out=$(iptables -w -S "$chain" 2>/dev/null) || continue
+    out=$(vh_bounded 10 iptables -w -S "$chain" 2>/dev/null) || continue
     awk -v chain="$chain" '$1 == "-A" {
       act = "?"; proto = "all"; port = "-"; src = "所有 IP"; iface = ""; state = ""
       for (i = 3; i <= NF; i++) {

@@ -226,7 +226,7 @@ status_args() {
   case $pa in yes) pa="开" ;; no) pa="关" ;; *) pa="未知" ;; esac
   pk=$(awk '$1 == "pubkeyauthentication" { print $2 }' <<<"$ssh_view")
   case $pk in yes) pk="开" ;; no) pk="关" ;; *) pk="未知" ;; esac
-  if systemctl is-active --quiet fail2ban 2>/dev/null; then
+  if vh_systemctl is-active --quiet fail2ban 2>/dev/null; then
     f2b="运行中（封禁 $(f2b_banned || echo ?)）"
   elif command -v fail2ban-client >/dev/null 2>&1; then
     f2b="未运行"

@@ -58,6 +58,11 @@ vw_health_wait >/dev/null 2>&1 && fail 'Docker health probe failure ignored'
 grep -Fq -- '--kill-after=5 10 docker inspect -f' "$VH_TEST_TIMEOUT_LOG" || fail 'Docker health inspection unbounded'
 vh_systemctl restart fixture >/dev/null 2>&1 && fail 'systemctl failure ignored'
 grep -Fq -- '--kill-after=5 60 systemctl restart' "$VH_TEST_TIMEOUT_LOG" || fail 'systemctl unbounded'
+sshd_eff_for root >/dev/null 2>&1 && fail 'failed strict SSH query accepted'
+grep -Fq -- "--kill-after=5 10 $SSHD_BIN -T -C" "$VH_TEST_TIMEOUT_LOG" || fail 'SSH effective query unbounded'
+calls_before=$(wc -l <"$VH_TEST_TIMEOUT_LOG")
+sshd_eff >/dev/null 2>&1 && fail 'timed out SSH query accepted'
+[[ $(wc -l <"$VH_TEST_TIMEOUT_LOG") == $((calls_before + 1)) ]] || fail 'SSH timeout triggered another full query'
 grep -Fq -- '--property=TimeoutStartSec=600' scripts/lib/changes.sh || fail 'rollback execution unbounded'
 # shellcheck source=scripts/vh-checkup.sh
 source scripts/vh-checkup.sh

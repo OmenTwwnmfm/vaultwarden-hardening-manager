@@ -50,9 +50,9 @@ install_port_sync() {
   local rc=0
   f2b_sync_units_write || rc=$?
   ((rc != 2)) || return 1
-  systemctl daemon-reload &&
-    systemctl enable --now vhm-ssh-port-sync.path vhm-ssh-port-sync.timer &&
-    { ((rc != 0)) || systemctl restart vhm-ssh-port-sync.path vhm-ssh-port-sync.timer; }
+  vh_systemctl daemon-reload &&
+    vh_systemctl enable --now vhm-ssh-port-sync.path vhm-ssh-port-sync.timer &&
+    { ((rc != 0)) || vh_systemctl restart vhm-ssh-port-sync.path vhm-ssh-port-sync.timer; }
 }
 
 setup() {
@@ -97,13 +97,13 @@ ignoreip = 127.0.0.1/8 ::1${ignore:+ $ignore}
 EOF
   chmod 644 "$F2B_JAIL"
   local out
-  if ! out=$(fail2ban-client -t 2>&1); then
+  if ! out=$(vh_bounded 10 fail2ban-client -t 2>&1); then
     log_err "Fail2Ban 配置检查未通过，已恢复：$(tail -n 3 <<<"$out")"
     change_rollback "$CHG_ID"
     return 1
   fi
-  systemctl enable fail2ban >/dev/null 2>&1 || true
-  if ! systemctl restart fail2ban || ! f2b_wait_ready; then
+  vh_systemctl enable fail2ban >/dev/null 2>&1 || true
+  if ! vh_systemctl restart fail2ban || ! f2b_wait_ready; then
     log_err "Fail2Ban 启动失败，已恢复原配置。查看：journalctl -u fail2ban -n 30"
     change_rollback "$CHG_ID"
     return 1
@@ -122,14 +122,15 @@ sync_port() {
 manage() {
   title "Fail2Ban 状态"
   command -v fail2ban-client >/dev/null 2>&1 || { log_warn "未安装 Fail2Ban，请先使用 [16]"; return 0; }
-  systemctl is-active --quiet fail2ban || { log_warn "Fail2Ban 未运行：systemctl status fail2ban"; return 0; }
-  fail2ban-client status 2>/dev/null | sed 's/^/  /'
+  vh_systemctl is-active --quiet fail2ban || { log_warn "Fail2Ban 未运行：systemctl status fail2ban"; return 0; }
+  vh_bounded 5 fail2ban-client status 2>/dev/null | sed 's/^/  /'
   echo
-  if ! fail2ban-client status sshd >/dev/null 2>&1; then
+  local status
+  if ! status=$(vh_bounded 5 fail2ban-client status sshd 2>/dev/null); then
     log_warn "没有 sshd 防护，请使用 [16] 配置"
     return 0
   fi
-  fail2ban-client status sshd 2>/dev/null | sed 's/^/  /'
+  sed 's/^/  /' <<<"$status"
   [[ -f $F2B_JAIL ]] && echo "  配置：$F2B_JAIL（失败 $(jail_get maxretry) 次 / $(jail_get findtime) 内，封禁 $(jail_get bantime)）"
   echo
   local ip prompt="输入要解封的 IP（回车返回）: "
@@ -141,7 +142,7 @@ manage() {
       log_err "IP 格式无效，请重新输入"
       continue
     fi
-    if fail2ban-client set sshd unbanip "$ip" >/dev/null 2>&1; then
+    if vh_bounded 5 fail2ban-client set sshd unbanip "$ip" >/dev/null 2>&1; then
       log_ok "已解封 $ip"
     else
       log_warn "$ip 不在 sshd 封禁列表中"

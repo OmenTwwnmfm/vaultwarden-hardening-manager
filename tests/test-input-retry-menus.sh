@@ -47,7 +47,7 @@ source scripts/vh-panel.sh
 need_panel() { :; }
 panel_url() { echo https://127.0.0.1:10086; }
 panel_port_of() { echo 10086; }
-ss() { return 1; }
+ss() { return 0; }
 wait_port_allowed() { printf '%s\n' "$1" >"$T/panel-port"; return 0; }
 confirm_yes() { printf '%s\n' "$1" >"$T/panel-confirm"; return 1; }
 change_port <<'EOF' >/dev/null 2>&1 || true

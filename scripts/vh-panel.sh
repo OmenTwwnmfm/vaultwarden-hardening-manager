@@ -26,7 +26,7 @@ mask() { # 安全入口只显示前 2 位
 
 panel_listen_mode() { # 当前监听方式：ipv6（[::]，同时接受 IPv4）/ ipv4 / unknown
   local p=$1 l
-  l=$(ss -ltnH "sport = :$p" 2>/dev/null | awk '{ print $4 }')
+  l=$(vh_bounded 5 ss -ltnH "sport = :$p" 2>/dev/null | awk '{ print $4 }')
   if grep -q '^\[::\]:' <<<"$l"; then echo ipv6; elif grep -q '^0\.0\.0\.0:' <<<"$l"; then echo ipv4; elif [[ -n $l ]]; then echo specific; else echo unknown; fi
 }
 
@@ -39,7 +39,7 @@ show_status() {
   entrance=$(panel_entrance_of "$url")
   printf '  %-14s %s\n' "版本" "$(panel_version || echo 未知)"
   for u in $(panel_units); do
-    printf '  %-14s %s\n' "服务 $u" "$(systemctl is-active "$u" 2>/dev/null)"
+    printf '  %-14s %s\n' "服务 $u" "$(vh_systemctl is-active "$u" 2>/dev/null)"
   done
   printf '  %-14s %s\n' "面板端口" "${port:-未知}"
   printf '  %-14s %s\n' "安全入口" "$([[ -n $entrance ]] && echo "已设置（$(mask "$entrance")）" || echo 未设置)"
@@ -54,10 +54,10 @@ show_status() {
       *) log_info "无法判断面板端口的放行范围（防火墙：$(fw_label)）" ;;
     esac
   fi
-  if 1pctl user-list >/dev/null 2>&1; then
+  if vh_bounded 20 1pctl user-list >/dev/null 2>&1; then
     echo
     echo "  面板用户："
-    timeout 20 1pctl user-list 2>/dev/null | sed 's/^/    /'
+    vh_bounded 20 1pctl user-list 2>/dev/null | sed 's/^/    /'
   fi
   if [[ $(fw_type) == 1panel-iptables ]]; then
     echo
@@ -72,7 +72,7 @@ show_status() {
 change_port() {
   need_panel
   title "修改 1Panel 面板端口"
-  local url cur new
+  local url cur new listeners
   url=$(panel_url)
   cur=$(panel_port_of "$url")
   [[ -n $cur ]] || { log_err "无法读取当前面板端口（1pctl user-info）"; return 1; }
@@ -87,7 +87,8 @@ change_port() {
       continue
     fi
     new=$((10#$new))
-    [[ -z $(ss -ltnH "sport = :$new" 2>/dev/null) ]] || { log_err "端口 $new 已被占用，请重新输入"; continue; }
+    listeners=$(vh_bounded 5 ss -ltnH "sport = :$new" 2>/dev/null) || { log_err "监听端口查询失败，未修改面板端口"; return 1; }
+    [[ -z $listeners ]] || { log_err "端口 $new 已被占用，请重新输入"; continue; }
     break
   done
   [[ $new == "$cur" ]] && { log_info "端口未变化"; return 0; }
@@ -179,7 +180,7 @@ service_menu() {
 service_menu_step() {
   title "1Panel 服务"
   local units=("$@") u
-  for u in "${units[@]}"; do printf '  %-16s %s\n' "$u" "$(systemctl is-active "$u" 2>/dev/null)"; done
+  for u in "${units[@]}"; do printf '  %-16s %s\n' "$u" "$(vh_systemctl is-active "$u" 2>/dev/null)"; done
   echo
   echo "  [1] 启动   [2] 停止   [3] 重启   [0] 返回"
   local c act
@@ -194,9 +195,9 @@ service_menu_step() {
   confirm_yes "确认 $act 1Panel（${units[*]}）？" || return "$(input_exit_status "$?" 0)"
   if [[ $act == stop ]]; then
     # 先停 agent 再停 core，启动顺序相反
-    for ((u = ${#units[@]} - 1; u >= 0; u--)); do systemctl stop "${units[$u]}" || return 1; done
+    for ((u = ${#units[@]} - 1; u >= 0; u--)); do vh_systemctl stop "${units[$u]}" || return 1; done
   else
-    for u in "${units[@]}"; do systemctl "$act" "$u" || return 1; done
+    for u in "${units[@]}"; do vh_systemctl "$act" "$u" || return 1; done
   fi
   log_ok "已执行 $act"
 }

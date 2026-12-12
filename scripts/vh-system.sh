@@ -57,7 +57,7 @@ auto_updates() {
       fi
       change_begin "启用自动安全更新"
       au_write 1 || { change_rollback "$CHG_ID"; return 1; }
-      systemctl enable --now unattended-upgrades >/dev/null 2>&1 || log_warn "无法启用 unattended-upgrades 服务"
+      vh_systemctl enable --now unattended-upgrades >/dev/null 2>&1 || log_warn "无法启用 unattended-upgrades 服务"
       if unattended-upgrade --dry-run >/dev/null 2>&1; then
         change_status applied
         log_ok "已启用自动安全更新"

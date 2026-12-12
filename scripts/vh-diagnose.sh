@@ -41,12 +41,12 @@ yn() { if "$@" >/dev/null 2>&1; then echo 是; else echo 否; fi; }
   echo "### 防火墙 / Fail2Ban"
   echo "- 防火墙：$(fw_label)"
   echo "- 1Panel Docker 端口访问控制：$(docker_guard_on && echo 已启用 || echo 未检测到)"
-  echo "- Fail2Ban：$(systemctl is-active fail2ban 2>/dev/null || echo 未安装) · jail：$([[ -f $F2B_JAIL ]] && echo "$F2B_JAIL" || echo 无)"
+  echo "- Fail2Ban：$(vh_systemctl is-active fail2ban 2>/dev/null || echo 未安装) · jail：$([[ -f $F2B_JAIL ]] && echo "$F2B_JAIL" || echo 无)"
   echo
   echo "### 1Panel"
   if panel_installed; then
     echo "- 版本：$(panel_version || echo 未知)"
-    echo "- 服务：$(for u in $(panel_units); do printf '%s=%s ' "$u" "$(systemctl is-active "$u" 2>/dev/null)"; done)"
+    echo "- 服务：$(for u in $(panel_units); do printf '%s=%s ' "$u" "$(vh_systemctl is-active "$u" 2>/dev/null)"; done)"
     purl=$(panel_url)
     echo "- 面板端口：$(panel_port_of "$purl") · 协议：${purl%%:*} · 安全入口：$([[ -n $(panel_entrance_of "$purl") ]] && echo 已设置 || echo 未设置)"
     echo "- reset 子命令：$(reset_available)"
@@ -84,6 +84,6 @@ yn() { if "$@" >/dev/null 2>&1; then echo 是; else echo 否; fi; }
   echo "### vhm"
   echo "- 配置：$([[ -f $VH_CONF ]] && stat -c '%U %a' "$VH_CONF" || echo 不存在)"
   echo "- 变更记录：$(find "$VH_CHANGES" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l) 条"
-  echo "- 未完成的防锁死保护：$(systemctl list-timers --all --no-legend 'vhm-guard-*' 2>/dev/null | wc -l)"
+  echo "- 未完成的防锁死保护：$(vh_systemctl list-timers --all --no-legend 'vhm-guard-*' 2>/dev/null | wc -l)"
   echo "- 旧版巡检残留：$([[ -f /etc/systemd/system/vaultwarden-hardening-watch.timer ]] && echo 有 || echo 无)"
 } | while IFS= read -r l; do redact "$l"; done

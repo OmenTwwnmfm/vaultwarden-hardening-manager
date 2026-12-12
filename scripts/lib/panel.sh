@@ -12,14 +12,14 @@ panel_version() {
 panel_units() { # v2 为 1panel-core / 1panel-agent，v1 为 1panel
   local u
   for u in 1panel-core 1panel-agent 1panel; do
-    systemctl cat "$u.service" >/dev/null 2>&1 && echo "$u"
+    vh_systemctl cat "$u.service" >/dev/null 2>&1 && echo "$u"
   done
   return 0
 }
 panel_active() {
   local u
   u=$(panel_units | head -n1)
-  [[ -n $u ]] && systemctl is-active --quiet "$u"
+  [[ -n $u ]] && vh_systemctl is-active --quiet "$u"
 }
 panel_url() {
   local out
@@ -50,7 +50,7 @@ panel_restart_core() {
   local u
   u=$(panel_units | head -n1)
   [[ -n $u ]] || return 1
-  systemctl restart "$u"
+  vh_systemctl restart "$u"
 }
 panel_listen() { # ipv4 | ipv6
   [[ $1 == ipv4 || $1 == ipv6 ]] || return 1

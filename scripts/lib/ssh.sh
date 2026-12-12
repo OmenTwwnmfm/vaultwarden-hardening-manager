@@ -129,7 +129,7 @@ sshd_eff_for() { # sshd_eff_for 用户 [来源地址]
   local_addr=${connection[2]:-127.0.0.1}
   local_port=${connection[3]:-22}
   mkdir -p /run/sshd 2>/dev/null
-  out=$("$SSHD_BIN" -T -C "user=$user,host=vhm-check,addr=$addr,laddr=$local_addr,lport=$local_port" 2>/dev/null) || return 1
+  out=$(vh_bounded 10 "$SSHD_BIN" -T -C "user=$user,host=vhm-check,addr=$addr,laddr=$local_addr,lport=$local_port" 2>/dev/null) || return 1
   [[ -n $out ]] || return 1
   awk '{ $1 = tolower($1); print }' <<<"$out"
 }
@@ -143,7 +143,7 @@ ssh_x11_value() { # 按指定用户和当前连接读取生效值，不使用解
 if [[ -z ${SSHD_BIN:-} ]]; then
   if [[ -x /usr/sbin/sshd ]]; then SSHD_BIN=/usr/sbin/sshd; else SSHD_BIN=$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd); fi
 fi
-sshd_test() { mkdir -p /run/sshd 2>/dev/null; "$SSHD_BIN" -t 2>&1; }
+sshd_test() { mkdir -p /run/sshd 2>/dev/null; vh_bounded 10 "$SSHD_BIN" -t 2>&1; }
 # 生效配置：优先按当前 SSH 客户端的真实来源地址计算（让 Match 块生效）；
 # 从控制台 / VNC 运行时没有来源地址，用一个文档保留地址代替。不支持 -C 时退回 sshd -T。
 sshd_eff() {
@@ -152,7 +152,7 @@ sshd_eff() {
     printf '%s\n' "${SSH_READ_DATA[effective]}"
     return 0
   fi
-  local out addr user
+  local out addr user status
   mkdir -p /run/sshd 2>/dev/null
   addr=${SSH_CONNECTION:-}
   addr=${addr%% *}
@@ -161,12 +161,16 @@ sshd_eff() {
   fi
   [[ $addr =~ ^[0-9a-fA-F:.]+$ ]] || addr=203.0.113.1
   user=$(access_user) || user=$(access_single_user) || user=root
-  out=$("$SSHD_BIN" -T -C "user=$user,host=vhm-check,addr=$addr" 2>/dev/null) || out=""
-  [[ -n $out ]] || out=$("$SSHD_BIN" -T 2>/dev/null) || out=""
+  out=$(vh_bounded 10 "$SSHD_BIN" -T -C "user=$user,host=vhm-check,addr=$addr" 2>/dev/null) || {
+    status=$?
+    [[ $status != 124 && $status != 137 ]] || return 1
+    out=""
+  }
+  [[ -n $out ]] || out=$(vh_bounded 10 "$SSHD_BIN" -T 2>/dev/null) || out=""
   # OpenSSH 10.x 的 sshd -T 输出配置名用驼峰（Port、PasswordAuthentication），旧版是全小写；统一转成小写
   [[ -n $out ]] && awk '{ $1 = tolower($1); print }' <<<"$out"
 }
-sshd_eff_err() { mkdir -p /run/sshd 2>/dev/null; "$SSHD_BIN" -T 2>&1 >/dev/null | tail -n 3; }
+sshd_eff_err() { mkdir -p /run/sshd 2>/dev/null; vh_bounded 10 "$SSHD_BIN" -T 2>&1 >/dev/null | tail -n 3; }
 
 # sshd -T 失败时，直接解析配置文件得到同样格式的「键 值」行（含 Include，遇到 Match 停止，未设置的用 OpenSSH 默认值）。
 # 只用于显示和判断状态；修改 SSH 时的生效值校验仍然只认 sshd -T。

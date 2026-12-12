@@ -43,7 +43,7 @@ check_ports() {
   local FW_SNAPSHOT=0 FW_BACKEND=''
   local -A FW_DATA=()
   fw_snapshot
-  local fw proto addr host port proc open=() limited=() blocked=() unknown=()
+  local fw proto addr host port proc listeners open=() limited=() blocked=() unknown=()
   local -A seen=()
   fw=$(fw_type)
   if [[ $fw == none ]]; then
@@ -52,6 +52,10 @@ check_ports() {
     chk ok "主机防火墙" "$(fw_label "$fw") 已启用"
   fi
   command -v ss >/dev/null 2>&1 || return 0
+  if ! listeners=$(vh_bounded 5 ss -H -tulpn 2>/dev/null); then
+    chk warn "监听端口" "查询失败或超时，无法判断端口暴露" "检查 ss 命令后重新体检"
+    return 0
+  fi
   while read -r proto addr proc; do
     host=${addr%:*} port=${addr##*:}
     public_addr "$host" || continue
@@ -65,7 +69,7 @@ check_ports() {
       none) blocked+=("$port/$proto") ;;
       *) unknown+=("$port/$proto(${proc:-?})") ;;
     esac
-  done < <(ss -H -tulpn 2>/dev/null | awk '{ print $1, $5, $7 }')
+  done < <(awk '{ print $1, $5, $7 }' <<<"$listeners")
   if ((${#open[@]})); then
     chk warn "对所有 IP 开放的端口" "${open[*]}" "逐个确认是否需要对外；面板、数据库等管理端口建议在 1Panel 防火墙中只放行你的 IP"
   elif ((${#unknown[@]})); then
@@ -82,15 +86,34 @@ check_ports() {
 # ---------- Docker 暴露 ----------
 # Docker 发布的端口走 FORWARD 链，不经过 INPUT，所以 ufw / firewalld / 1Panel 的普通放行规则拦不住。
 # 1Panel v2 的 Docker 端口访问控制（nft_1panel_docker / 1PANEL_DOCKER）可以拦截，检测到时降为提示。
+docker_probe_ports() (
+  local directory=$1 address=$2 index worker
+  shift 2
+  local ports=("$@") workers=()
+  trap 'kill "${workers[@]}" 2>/dev/null || true; wait "${workers[@]}" 2>/dev/null || true; rm -rf -- "$directory"; exit 130' INT TERM HUP
+  for index in "${!ports[@]}"; do
+    (
+      if timeout --kill-after=0.1 3 curl -s -o /dev/null -m 3 "http://$address:${ports[$index]}/" 2>/dev/null; then : >"$directory/$index"; fi
+    ) &
+    workers+=("$!")
+    if ((${#workers[@]} == 8)); then
+      for worker in "${workers[@]}"; do wait "$worker" || true; done
+      workers=()
+    fi
+  done
+  for worker in "${workers[@]}"; do wait "$worker" || true; done
+)
+
 check_docker() {
   title "Docker 端口暴露"
   command -v docker >/dev/null 2>&1 || { chk ok "Docker" "未安装"; return 0; }
-  local name binds b ip found=0 seen guard=0 level=bad listing
+  local name binds b ip seen guard=0 level=bad listing index probes=''
+  local names=() ports=()
   if ! listing=$(vh_docker ps --format '{{.Names}}|{{.Ports}}' 2>/dev/null); then
     chk warn "Docker" "容器查询失败或超时，无法判断端口暴露" "检查 Docker 服务后重新体检"
     return 0
   fi
-  ip=$(hostname -I 2>/dev/null | awk '{ print $1 }')
+  ip=$(vh_bounded 5 hostname -I 2>/dev/null | awk '{ print $1 }')
   if docker_guard_on; then
     guard=1 level=warn
     echo "  已检测到 1Panel 的 Docker 端口访问控制，以下端口是否可达以 1Panel 中的规则为准。"
@@ -105,19 +128,27 @@ check_docker() {
       # 同一端口的 IPv4 与 IPv6 绑定只报告一次
       [[ $seen == *" $port "* ]] && continue
       seen+="$port "
-      found=1
-      local proof=""
-      if [[ -n $ip ]] && curl -s -o /dev/null -m 3 "http://$ip:$port/" 2>/dev/null; then proof="，本机通过 $ip:$port 实测可访问"; fi
-      if ((guard)); then
-        chk "$level" "容器 $name" "端口 $port 发布在所有地址上$proof" \
-          "不需要直接对外的，在 1Panel →「已安装应用」→ 参数中取消「端口外部访问」，由 OpenResty 反代"
-      else
-        chk "$level" "容器 $name" "端口 $port 发布在所有地址上$proof；Docker 会绕过主机防火墙，1Panel 防火墙里关掉也拦不住" \
-          "在 1Panel →「已安装应用」→ 参数中取消「端口外部访问」，改为只监听 127.0.0.1，由 OpenResty 反代"
-      fi
+      names+=("$name") ports+=("$port")
     done
   done < <(sed 's/, / /g' <<<"$listing")
-  ((found)) || chk ok "容器端口" "没有容器把端口发布在所有地址上"
+  if [[ -n $ip ]] && ((${#ports[@]})); then
+    probes=$(mktemp -d "${TMPDIR:-/tmp}/vhm-docker-probes.XXXXXX") || return 1
+    docker_probe_ports "$probes" "$ip" "${ports[@]}" || { rm -rf -- "$probes"; return 1; }
+  fi
+  for index in "${!ports[@]}"; do
+    name=${names[$index]} port=${ports[$index]}
+    local proof=""
+    [[ -z $probes || ! -f $probes/$index ]] || proof="，本机通过 $ip:$port 实测可访问"
+    if ((guard)); then
+      chk "$level" "容器 $name" "端口 $port 发布在所有地址上$proof" \
+        "不需要直接对外的，在 1Panel →「已安装应用」→ 参数中取消「端口外部访问」，由 OpenResty 反代"
+    else
+      chk "$level" "容器 $name" "端口 $port 发布在所有地址上$proof；Docker 会绕过主机防火墙，1Panel 防火墙里关掉也拦不住" \
+        "在 1Panel →「已安装应用」→ 参数中取消「端口外部访问」，改为只监听 127.0.0.1，由 OpenResty 反代"
+    fi
+  done
+  [[ -z $probes ]] || rm -rf -- "$probes"
+  ((${#ports[@]})) || chk ok "容器端口" "没有容器把端口发布在所有地址上"
   return 0
 }
 
@@ -190,7 +221,7 @@ check_ssh() {
   if [[ -f $ROOT_KEYS ]] && [[ $(stat -c %a "$ROOT_KEYS") =~ [0-7][1-7][0-7]$|[0-7][0-7][1-7]$ ]]; then
     chk warn "authorized_keys 权限" "$(stat -c %a "$ROOT_KEYS")" "chmod 600 $ROOT_KEYS"
   fi
-  if [[ $(timedatectl show -p NTPSynchronized --value 2>/dev/null) == yes ]]; then
+  if [[ $(vh_bounded 10 timedatectl show -p NTPSynchronized --value 2>/dev/null) == yes ]]; then
     chk ok "时间同步" "已同步"
   else
     chk warn "时间同步" "未同步，动态口令可能校验失败" "timedatectl set-ntp true"
