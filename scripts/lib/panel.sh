@@ -35,10 +35,10 @@ reset_available() {
 panel_port_of() { sed -nE 's#^https?://[^/]*:([0-9]+)(/.*)?$#\1#p' <<<"$1"; }
 panel_entrance_of() { sed -nE 's#^https?://[^/]*:[0-9]+/?([^[:space:]]*)$#\1#p' <<<"$1"; }
 panel_wait_port() { # 最多等待 40 秒，直到端口在监听
-  local i
-  for ((i = 0; i < 40; i++)); do
-    [[ -n $(ss -ltnH "sport = :$1" 2>/dev/null) ]] && return 0
-    sleep 1
+  local deadline=$((SECONDS + ${2:-40})) output
+  while ((SECONDS < deadline)); do
+    if output=$(timeout --kill-after=0.1 0.2 ss -ltnH "sport = :$1" 2>/dev/null) && [[ -n $output ]]; then return 0; fi
+    sleep 0.2
   done
   return 1
 }

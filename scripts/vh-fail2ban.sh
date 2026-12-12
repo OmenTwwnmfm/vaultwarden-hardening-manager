@@ -103,7 +103,7 @@ EOF
     return 1
   fi
   systemctl enable fail2ban >/dev/null 2>&1 || true
-  if ! systemctl restart fail2ban || ! sleep 2 || ! fail2ban-client status sshd >/dev/null 2>&1; then
+  if ! systemctl restart fail2ban || ! f2b_wait_ready; then
     log_err "Fail2Ban 启动失败，已恢复原配置。查看：journalctl -u fail2ban -n 30"
     change_rollback "$CHG_ID"
     return 1
@@ -115,7 +115,7 @@ EOF
 }
 
 sync_port() {
-  sleep 1
+  sleep 0.1
   f2b_sync_ssh_port
 }
 

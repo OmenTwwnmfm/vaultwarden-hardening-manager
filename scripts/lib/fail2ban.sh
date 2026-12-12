@@ -7,6 +7,15 @@ f2b_reload() {
   vh_systemctl restart fail2ban
 }
 
+f2b_wait_ready() {
+  local deadline=$(( ${EPOCHREALTIME/./} + 2000000 ))
+  while (( ${EPOCHREALTIME/./} < deadline )); do
+    timeout --kill-after=0.1 0.2 fail2ban-client status sshd >/dev/null 2>&1 && return 0
+    sleep 0.2
+  done
+  return 1
+}
+
 f2b_banned() {
   local output
   if (($#)); then output=$1; else output=$(vh_bounded 5 fail2ban-client status sshd 2>/dev/null) || return 1; fi
