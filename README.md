@@ -10,7 +10,7 @@
 ![Panel](https://img.shields.io/badge/panel-1Panel-1677ff)
 ![SSH](https://img.shields.io/badge/ssh-password%20%7C%20key%20%7C%20TOTP-16a34a)
 ![Protection](https://img.shields.io/badge/protection-Fail2Ban-dc2626)
-![Version](https://img.shields.io/badge/version-0.7.1-blue)
+![Version](https://img.shields.io/badge/version-0.8.0-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/actions/workflows/ci.yml/badge.svg)
 
@@ -26,7 +26,7 @@
 
 1Panel 继续负责部署、HTTPS 证书和反向代理；`vhm` 负责安全加固和 Vaultwarden 应用设置；兄弟项目 [vaultwarden-backup-manager](https://github.com/OmenTwwnmfm/vaultwarden-backup-manager)（`vbm`）负责备份与恢复。修改 Vaultwarden 前，`vhm` 只会提醒你前往 `vbm` 手动备份，不会自动调用备份任务。
 
-**当前版本：`v0.7.1`。** 改善管理台启动性能，并缩短 Docker 查询失败时的等待。启动和 `[27]` 检查源码更新时，先显示当前版本、目标版本和更新内容；输入 `yes` 才更新，输入 `0` 取消。历次变更见[更新日志](CHANGELOG.md)。
+**当前版本：`v0.8.0`。** 菜单状态缓存 8 秒，启动更新检查在后台进行；体检按 CPU 数选择串行或并行，并复用本次查询结果。源码更新默认验证提交、正式版本标签和发布链，存量安装请先按[维护者签名](docs/维护者签名.md)安装源码树外的信任文件。发现更新后仍须输入 `yes` 才应用。历次变更见[更新日志](CHANGELOG.md)，冻结纪律和保留项见[安全与影响说明](docs/安全与影响说明.md#v080-冻结纪律)。
 
 ## 快速开始
 
