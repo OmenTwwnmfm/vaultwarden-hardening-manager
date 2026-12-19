@@ -88,17 +88,17 @@ mistyped
 dashboard_count 2
 [[ -d $T/state/changes ]] || fail 'confirmed first setup did not run'
 
-console 'cancel login history' <<<'8
+console 'cancel login history' <<<'9
 366
 0
 00'
 dashboard_count 2
 [[ ! -e $T/journal ]] || fail 'cancelled login history queried the journal'
-console 'login history EOF' <<< '8'
+console 'login history EOF' <<< '9'
 dashboard_count 1
 [[ ! -e $T/journal ]] || fail 'login history queried the journal at EOF'
 
-console 'panel has no systemd units' <<<'13
+console 'panel has no systemd units' <<<'14
 mistyped
 0
 00'
@@ -106,7 +106,7 @@ dashboard_count 2
 [[ $(<"$T/panel-units") == checked ]] || fail 'panel precondition was retried without input'
 grep -Fq '未找到 1Panel 的 systemd 服务' "$T/output" || fail 'missing panel units were not reported'
 
-VH_ASSUME_YES=1 console 'cancel manual update' <<<'27
+VH_ASSUME_YES=1 console 'cancel manual update' <<<'28
 no
 0
 00'
@@ -117,7 +117,7 @@ dashboard_count 1
 [[ ! -e $T/applied && ! -e $T/restarts ]] || fail 'startup update ran without yes'
 NAV_STARTUP=notify console 'startup update EOF' </dev/null
 [[ ! -e $T/applied && ! -e $T/restarts ]] || fail 'startup update ran at EOF'
-console 'confirm manual update and reload after 0' <<<'27
+console 'confirm manual update and reload after 0' <<<'28
 yes
 0
 00'

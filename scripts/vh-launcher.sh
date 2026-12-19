@@ -40,7 +40,7 @@ check_deps() {
   command -v ss >/dev/null 2>&1 || log_warn "未检测到 ss（iproute2），端口检查不可用"
   command -v systemd-run >/dev/null 2>&1 || log_warn "未检测到 systemd-run，SSH 相关修改无法启用防锁死保护，将被拒绝"
   command -v curl >/dev/null 2>&1 || log_warn "未检测到 curl，Docker 端口实测不可用"
-  command -v git >/dev/null 2>&1 || log_warn "未检测到 git，[27] 源码更新不可用"
+  command -v git >/dev/null 2>&1 || log_warn "未检测到 git，[28] 源码更新不可用"
   if ((${#missing[@]})); then
     log_err "缺少依赖：${missing[*]}"
     echo "  Debian/Ubuntu: apt-get install -y util-linux coreutils python3 openssh-server openssh-client iproute2 curl" >&2
@@ -63,7 +63,7 @@ vhm $VH_VERSION — Vaultwarden Hardening Manager
   vw-users             Vaultwarden 用户列表（只读）
   changes              列出变更记录
   rollback <变更ID>    回滚一条变更
-  access-verify <ID> <阶段>  按 [06] 向导验证新的普通用户 SSH 及 sudo / su 提权
+  access-verify <ID> <阶段>  按 [08] 向导验证新的普通用户 SSH 及 sudo / su 提权
   diagnose             脱敏诊断报告
   deps                 依赖检查
   version              显示版本

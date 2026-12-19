@@ -66,7 +66,10 @@ case \${1:-} in
   test-create-user)
     exec bash '$work/project/scripts/vh-access.sh' auth-menu
     ;;
-  test-root-switch|test-root-rollback|test-su-switch)
+  test-root-switch|test-root-rollback|test-su-switch|test-sudo-grant|test-admin-wizard)
+    exec bash '$work/root-switch-fixture.sh' "\$@"
+    ;;
+  test-password-menu|test-keys-menu|test-totp-rebind|test-totp-codes)
     exec bash '$work/root-switch-fixture.sh' "\$@"
     ;;
 esac
@@ -83,6 +86,7 @@ source "$work/project/scripts/vh-access.sh"
 guard_start() { : >"$CHG_DIR/guard"; }
 guard_stop() { :; }
 time_synced() { return 0; }
+auth_log() { cat "$work/sshd.log"; }
 ssh_reload() {
   sshd_test >/dev/null || return 1
   python3 - "$work" <<'PY'
@@ -109,12 +113,29 @@ need_root
 case $1 in
   test-root-switch)
     GUARD_SECONDS=$2
-    with_lock access_auth_menu
+    with_lock access_disable_root_menu "$3"
     ;;
   test-su-switch)
     GUARD_SECONDS=$2
     with_lock access_su_setup vhmkey "$3"
     ;;
+  test-sudo-grant) with_lock access_grant_sudo "$2" ;;
+  test-admin-wizard)
+    GUARD_SECONDS=$2
+    with_lock access_admin_wizard
+    ;;
+  test-password-menu) with_lock access_password_menu ;;
+  test-keys-menu) with_lock access_keys_menu ;;
+  test-totp-rebind)
+    GUARD_SECONDS=120
+    case $2 in
+      ssh) with_lock access_totp_rebind vhmaccess "$ACCESS_SECRETS_DIR/vhmaccess/totp" ssh ;;
+      sudo) with_lock access_totp_rebind vhmaccess "$ACCESS_SECRETS_DIR/root/sudo-totp" sudo ;;
+      legacy) with_lock access_totp_rebind root "$GA_FILE" legacy ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  test-totp-codes) with_lock access_totp_object root "$GA_FILE" legacy ;;
   test-root-rollback) with_lock change_rollback "$2" ;;
 esac
 EOF
@@ -137,6 +158,9 @@ UseDNS no
 PrintMotd no
 LogLevel VERBOSE
 EOF
+if /usr/sbin/sshd -T -o PerSourcePenalties=no >/dev/null 2>&1; then
+  printf 'PerSourcePenalties no\n' >>"$SSHD_CONFIG"
+fi
 
 # This file is intentionally outside the main config's Includes.
 inert_dropin=/etc/ssh/sshd_config.d/77-vhm-unreferenced.conf
@@ -193,6 +217,58 @@ expect_inert_dropin() {
     access_expect_for vhmlegacy 127.0.0.1 allowusers ''
 }
 
+stage='sudo-alternative'
+sudo_version=$(LC_ALL=C sudo -V)
+if grep -Eq '^sudo-rs([[:space:]]|$)' <<<"$sudo_version"; then
+  _access_sudo_alternative_query
+  original_sudo=$SUDO_ALT_VALUE
+  [[ $SUDO_ALT_CLASSIC == yes ]]
+  pam_before=$(sha256sum /etc/pam.d/sudo /etc/sudoers)
+  if VH_ASSUME_YES=1 access_sudo_ensure_classic <<<no >"$work/alternative-decline.log" 2>&1; then exit 1; fi
+  if VH_ASSUME_YES=1 access_sudo_ensure_classic </dev/null >"$work/alternative-eof.log" 2>&1; then exit 1; fi
+  _access_sudo_alternative_query
+  [[ $SUDO_ALT_VALUE == "$original_sudo" && $(sha256sum /etc/pam.d/sudo /etc/sudoers) == "$pam_before" ]]
+  [[ ! -d $VH_CHANGES ]] || [[ -z $(find "$VH_CHANGES" -mindepth 1 -maxdepth 1 -type d -print -quit) ]]
+  access_sudo_ensure_classic <<<yes
+  _access_sudo_alternative_query
+  [[ $SUDO_ALT_VALUE == /usr/bin/sudo.ws && $(sha256sum /etc/pam.d/sudo /etc/sudoers) == "$pam_before" ]]
+  alternative_record=''
+  for candidate in "$VH_CHANGES"/*; do
+    if [[ -f $candidate/sudo-alternative.prev ]]; then
+      [[ -z $alternative_record ]]
+      alternative_record=${candidate##*/}
+    fi
+  done
+  [[ -n $alternative_record && $(cat "$VH_CHANGES/$alternative_record/status") == applied ]]
+  access_grant_sudo vhmkey <<<yes
+  [[ -f $SUDOERS_DIR/90-vhm-admin-vhmkey ]]
+  grant_record=''
+  for candidate in "$VH_CHANGES"/*; do
+    if [[ ${candidate##*/} != "$alternative_record" && $(cat "$candidate/status") == applied ]]; then
+      [[ -z $grant_record ]]
+      grant_record=${candidate##*/}
+    fi
+  done
+  [[ -n $grant_record ]]
+  if change_rollback "$alternative_record" >"$work/alternative-dependency.log" 2>&1; then exit 1; fi
+  _access_sudo_alternative_query
+  [[ $SUDO_ALT_VALUE == /usr/bin/sudo.ws ]]
+  change_rollback "$grant_record"
+  [[ ! -e $SUDOERS_DIR/90-vhm-admin-vhmkey ]]
+  change_rollback "$alternative_record"
+  _access_sudo_alternative_query
+  [[ $SUDO_ALT_VALUE == "$original_sudo" && $(cat "$VH_CHANGES/$alternative_record/status") == rolled_back ]]
+  sudo_version=$(LC_ALL=C sudo -V)
+  grep -Eq '^sudo-rs([[:space:]]|$)' <<<"$sudo_version"
+  printf 'PASS access-auth sudo-rs decline EOF switch dependency and rollback\n'
+  access_sudo_ensure_classic <<<yes
+else
+  grep -Eq '^Sudo version ' <<<"$sudo_version"
+  access_sudo_ensure_classic </dev/null
+  [[ ! -d $VH_CHANGES ]] || [[ -z $(find "$VH_CHANGES" -mindepth 1 -maxdepth 1 -type d -print -quit) ]]
+  printf 'PASS access-auth classic sudo without alternatives change\n'
+fi
+
 stage=baseline
 expect_inert_dropin
 access_expect_for root 127.0.0.1 permitrootlogin yes
@@ -239,6 +315,65 @@ visudo --check >/dev/null 2>&1
 restart_sshd
 python3 tests/integration/access-auth.py rollback "$work"
 
+stage=admin-wizard
+python3 tests/integration/access-auth.py "$stage" "$work"
+
+stage=objects
+change_begin 'Integration object management profiles'
+object_record=$CHG_DIR
+access_profile_track vhmaccess
+access_profile_apply vhmaccess key_password "$ACCESS_KEYS_DIR/vhmaccess" ''
+restart_sshd
+python3 tests/integration/access-auth.py "$stage" "$work"
+change_restore_files "$object_record"
+restart_sshd
+python3 tests/integration/access-auth.py rollback "$work"
+
+stage=legacy-totp
+change_begin 'Integration legacy root SSH TOTP'
+legacy_record=$CHG_DIR
+change_track "$SSHD_CONFIG"
+change_track "$PAM_SSHD"
+change_track "$GA_FILE"
+install -m 600 "$ACCESS_SECRETS_DIR/root/totp" "$GA_FILE"
+pam_set_auth_mode key_totp
+sed -i -e 's/^PasswordAuthentication yes$/PasswordAuthentication no/' \
+  -e 's/^AuthenticationMethods any$/AuthenticationMethods publickey,keyboard-interactive:pam/' "$SSHD_CONFIG"
+restart_sshd
+python3 tests/integration/access-auth.py "$stage" "$work"
+change_restore_files "$legacy_record"
+restart_sshd
+python3 tests/integration/access-auth.py rollback "$work"
+
+for sudo_mode in root_totp user_password; do
+  stage="$sudo_mode-configuration"
+  change_begin "Integration administrator sudo mode $sudo_mode"
+  mode_record=$CHG_DIR
+  access_profile_track vhmaccess
+  access_sudo_track "$sudo_mode"
+  access_profile_preflight vhmaccess key_password_totp
+  access_sudo_preflight vhmaccess "$sudo_mode" readonly
+  access_profile_apply vhmaccess key_password_totp "$ACCESS_KEY_FILE" "$ACCESS_GA_FILE"
+  access_sudo_apply vhmaccess "$ACCESS_SECRETS_DIR/root/sudo-totp" "$sudo_mode"
+  access_profile_expect vhmaccess key_password_totp "$ACCESS_KEY_FILE"
+  access_sudo_verify vhmaccess "$ACCESS_SECRETS_DIR/root/sudo-totp" "$sudo_mode"
+  restart_sshd
+  stage=${sudo_mode//_/-}
+  python3 tests/integration/access-auth.py "$stage" "$work"
+  if [[ $sudo_mode == root_totp ]]; then
+    stage='root-totp-final'
+    access_admin_whitelist vhmaccess key_password_totp
+    access_single_expect vhmaccess
+    restart_sshd
+    python3 tests/integration/access-auth.py "$stage" "$work"
+  fi
+  stage="$sudo_mode-rollback"
+  change_restore_files "$mode_record"
+  visudo --check >/dev/null 2>&1
+  restart_sshd
+  python3 tests/integration/access-auth.py rollback "$work"
+done
+
 # Verify independent root/user PAM routes and multiple trailing Match blocks.
 # This is a separate change after a complete rollback of the strong-admin mode.
 stage=profiles
@@ -267,9 +402,11 @@ python3 tests/integration/access-auth.py "$stage" "$work"
 stage='profiles-updated'
 access_profile_preflight vhmaccess password
 access_profile_apply vhmaccess password '' ''
+access_profile_preflight vhmkey key_password
+access_profile_apply vhmkey key_password "$ACCESS_KEYS_DIR/vhmkey" ''
 access_profile_expect root key_totp "$ACCESS_KEYS_DIR/root"
 access_profile_expect vhmaccess password
-access_profile_expect vhmkey key "$ACCESS_KEYS_DIR/vhmkey"
+access_profile_expect vhmkey key_password "$ACCESS_KEYS_DIR/vhmkey"
 access_expect_for root 127.0.0.1 permitrootlogin yes
 expect_inert_dropin
 restart_sshd

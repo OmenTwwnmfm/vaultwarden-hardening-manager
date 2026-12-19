@@ -10,20 +10,27 @@ export SUDOERS_ACCESS="$T/sudoers.d/99-vhm-access" NSSWITCH_CONF="$T/nsswitch.co
 export ACCESS_PASSWD_FILE="$T/passwd"
 # shellcheck source=scripts/lib/access-sudo.sh
 source scripts/lib/access-sudo.sh
+source scripts/lib/access-su-restrict.sh
 fail=0
 fixture_uid=$(command id -u)
 log_err() { printf '%s\n' "$*" >&2; }
 _access_sudo_owner_uid() { printf '%s\n' "$fixture_uid"; }
 _access_sudo_modules() { return 0; }
-getent() { [[ $1 == passwd && $2 == admin ]] && cat "$ACCESS_PASSWD_FILE"; }
-passwd() { printf 'admin %s 2026-11-28 0 99999 7 -1\n' "${FIXTURE_PASSWORD_STATUS:-P}"; }
+getent() { [[ $1 == passwd ]] && awk -F: -v key="$2" '$1 == key || $3 == key' "$ACCESS_PASSWD_FILE"; }
+passwd() {
+  local status=${FIXTURE_PASSWORD_STATUS:-P}
+  [[ $2 != root ]] || status=${FIXTURE_ROOT_PASSWORD_STATUS:-P}
+  printf '%s %s 2026-11-28 0 99999 7 -1\n' "$2" "$status"
+}
 id() {
   if [[ $1 == -nG && $2 == admin ]]; then printf '%s\n' "${FIXTURE_GROUPS:-admin sudo}"; else command id "$@"; fi
 }
 sudo() {
   case "$*" in
     -V)
-      if [[ -n ${FIXTURE_SUDO_VERSION:-} ]]; then
+      if [[ ${fixture_alternatives:-0} == 1 && $(cat "$T/alternative-value") != /usr/bin/sudo.ws ]]; then
+        printf 'sudo-rs 0.2.13\n'
+      elif [[ -n ${FIXTURE_SUDO_VERSION:-} ]]; then
         printf '%s\n' "$FIXTURE_SUDO_VERSION"
       else
         printf "Sudo version 1.9.15p5\nSudoers path: %s\nAuthentication methods: '%s'\n" "$SUDOERS_MAIN" "${FIXTURE_AUTH_METHOD:-pam}"
@@ -63,6 +70,10 @@ reset_fixture() {
   mkdir -p "$T/pam.d" "$SUDOERS_DIR" "$T/private/admin" || exit 1
   chmod 700 "$T/private" "$T/private/admin" || exit 1
   printf 'admin:x:1000:1000:Administrator:/home/admin:/bin/bash\n' >"$ACCESS_PASSWD_FILE"
+  printf 'root:x:0:0:root:/root:/bin/bash\n' >>"$ACCESS_PASSWD_FILE"
+  PAM_SU="$T/pam.d/su" PAM_SU_L="$T/pam.d/su-l"
+  printf 'auth sufficient pam_rootok.so\n@include common-auth\n@include common-account\n' >"$PAM_SU"
+  printf 'auth include su\naccount include su\nsession include su\n' >"$PAM_SU_L"
   printf 'passwd: files\ngroup: files\nsudoers: files\n' >"$NSSWITCH_CONF"
   printf '# default sudo plugins\n' >"$SUDO_CONF"
   cat >"$PAM_COMMON_AUTH" <<'EOF'
@@ -99,7 +110,7 @@ PY
   chmod 600 "$T/private/admin/totp"
   unset FIXTURE_PASSWORD_STATUS FIXTURE_GROUPS FIXTURE_AUTH_METHOD FIXTURE_VISUDO_FAIL FIXTURE_VISUDO_FAIL_AFTER_WRITE
   unset FIXTURE_SUDO_VERSION FIXTURE_SUDO_PRESENT FIXTURE_SUDO_UNKNOWN FIXTURE_SUDO_VERIFY_FAIL FIXTURE_GRANT_SYNTAX_FAIL FIXTURE_GRANT_CONFIG_FAIL
-  unset FIXTURE_SINGLE_USER
+  unset FIXTURE_SINGLE_USER FIXTURE_ROOT_PASSWORD_STATUS
 }
 
 expect_refused() {
@@ -226,9 +237,50 @@ FIXTURE_VISUDO_FAIL_AFTER_WRITE=1
 access_sudo_apply admin "$T/private/admin/totp" >"$T/output" 2>&1 && { echo "FAIL 忽略了修改后完整 sudoers 验证错误"; fail=1; }
 
 # 使用真实确认提示和策略解析器，模拟 sudo 与变更记录的系统操作。
+for sudo_mode in root_totp user_password; do
+  reset_fixture
+  cp "$PAM_SUDO" "$T/pam-before-mode"
+  access_sudo_apply admin "$T/private/admin/totp" "$sudo_mode" >"$T/output" 2>&1 || { echo "FAIL $sudo_mode apply"; cat "$T/output"; fail=1; }
+  access_sudo_verify admin "$T/private/admin/totp" "$sudo_mode" >"$T/output" 2>&1 || { echo "FAIL $sudo_mode verify"; fail=1; }
+  if [[ $sudo_mode == root_totp ]]; then
+    cmp -s "$PAM_SUDO" "$T/pam-before-mode" || { echo 'FAIL root mode changed global sudo auth'; fail=1; }
+    grep -Fq 'authenticate, rootpw,' "$SUDOERS_ACCESS" &&
+      grep -Fq 'pam_login_service="vhm-access-sudo"' "$SUDOERS_ACCESS" &&
+      grep -Fxq 'auth requisite pam_succeed_if.so user = root' "$PAM_ACCESS_SUDO" &&
+      grep -Fq 'use_uid uid = 0' "$PAM_SU" || { echo 'FAIL root mode separation or su restriction'; fail=1; }
+  else
+    grep -Fq '!rootpw' "$SUDOERS_ACCESS" && ! grep -Fq pam_google_authenticator "$PAM_ACCESS_SUDO" || { echo 'FAIL password-only policy'; fail=1; }
+  fi
+  chmod u+w "$SUDOERS_ACCESS" &&
+    printf 'Defaults:admin timestamp_timeout=1\n' >>"$SUDOERS_ACCESS" &&
+    chmod 440 "$SUDOERS_ACCESS" || exit 1
+  access_sudo_verify admin "$T/private/admin/totp" "$sudo_mode" >"$T/output" 2>&1 && { echo "FAIL $sudo_mode accepted drift"; fail=1; }
+done
+reset_fixture
+FIXTURE_ROOT_PASSWORD_STATUS=L
+access_sudo_preflight admin root_totp readonly >"$T/output" 2>&1 && { echo 'FAIL root locked preflight'; fail=1; }
+reset_fixture
+FIXTURE_ROOT_PASSWORD_STATUS=NP
+access_sudo_preflight admin root_totp readonly >"$T/output" 2>&1 && { echo 'FAIL root passwordless preflight'; fail=1; }
+reset_fixture
+printf 'auth sufficient pam_permit.so\n' >>"$T/pam.d/common-account"
+access_sudo_preflight admin root_totp readonly >"$T/output" 2>&1 && { echo 'FAIL root mode unscoped PAM include'; fail=1; }
+reset_fixture
+sed -i '/^root:/d' "$ACCESS_PASSWD_FILE"
+access_sudo_preflight admin root_totp readonly >"$T/output" 2>&1 && { echo 'FAIL missing root identity'; fail=1; }
+reset_fixture
+printf 'auth sufficient pam_permit.so\n' >>"$PAM_SU"
+access_sudo_preflight admin root_totp readonly >"$T/output" 2>&1 && { echo 'FAIL custom su preflight'; fail=1; }
+reset_fixture
+access_sudo_apply admin "$T/private/admin/totp" root_totp >"$T/output" 2>&1 || { echo 'FAIL root drift fixture'; fail=1; }
+sed -i '/use_uid uid = 0/d' "$PAM_SU_L"
+access_sudo_verify admin "$T/private/admin/totp" root_totp >"$T/output" 2>&1 && { echo 'FAIL root su-l restriction drift'; fail=1; }
+
 export VH_LOG=/dev/null C_B='' C_G='' C_R='' C_Y='' C_0='' VH_ASSUME_YES=1
 # shellcheck source=scripts/lib/base.sh
 source scripts/lib/base.sh
+# shellcheck disable=SC2329
+apt_install() { echo 'FAIL unexpected package installation' >&2; return 1; }
 chown() { [[ $1 == root:root && $2 == "$SUDOERS_DIR"/.vhm-admin.* ]]; }
 change_begin() { CHG_ID=grant-fixture; printf 'pending\n' >"$T/record"; }
 change_status() { printf '%s\n' "$1" >"$T/record"; }
@@ -254,11 +306,9 @@ FIXTURE_SUDO_VERSION='sudo-rs 0.2.14'
 cp "$PAM_SUDO" "$T/rs-pam-before"
 cp "$PAM_SUDO_I" "$T/rs-pam-i-before"
 cp "$SUDOERS_MAIN" "$T/rs-sudoers-before"
-grant_call <<<yes && { echo 'FAIL 在 sudo-rs 上继续了授权'; fail=1; }
-for expected in '检测到 sudo-rs' 'PAM 认证方式和 sudoers 路径' '未修改 sudo 或 PAM 配置' '保留 root SSH' '经典 sudo'; do
-  grep -Fq "$expected" "$T/output" || { echo "FAIL sudo-rs 拒绝缺少说明：$expected"; fail=1; }
-done
-assert_no_grant_write 'sudo-rs 拒绝授权'
+_access_sudo_context admin readonly >"$T/output" 2>&1 && { echo 'FAIL sudo-rs readonly context'; fail=1; }
+grep -Fq 'apply/verify 不切换系统 sudo' "$T/output" || { echo 'FAIL readonly guidance'; fail=1; }
+assert_no_grant_write 'sudo-rs 只读拒绝'
 access_sudo_apply admin "$T/private/admin/totp" >"$T/output" 2>&1 && { echo 'FAIL 在 sudo-rs 上继续了 TOTP 配置'; fail=1; }
 grep -Fq '检测到 sudo-rs' "$T/output" || { echo 'FAIL TOTP 配置拒绝时未说明 sudo-rs'; fail=1; }
 [[ ! -e $PAM_ACCESS_SUDO && ! -e $SUDOERS_ACCESS && ! -e $T/visudo-calls ]] &&
@@ -320,6 +370,80 @@ grep -Fxq 'admin ALL=(ALL:ALL) PASSWD: ALL' "$grant_rule" || { echo 'FAIL 授权
   echo 'FAIL 显式授权改动了其他用户策略或 PAM'; fail=1;
 }
 access_sudo_preflight admin >"$T/output" 2>&1 || { echo 'FAIL 新授权不能用于已有的 TOTP 迁移'; cat "$T/output"; fail=1; }
+
+source scripts/lib/access-sudo-alternative.sh
+export VH_CHANGES="$T/changes"
+fixture_alternatives=1
+_access_sudo_classic_available() { [[ -f $T/classic-installed ]]; }
+update-alternatives() {
+  printf '%s\n' "$*" >>"$T/alternatives-calls"
+  case $1 in
+    --query)
+      printf 'Value: %s\nAlternative: /usr/lib/cargo/bin/sudo\n' "$(cat "$T/alternative-value")"
+      [[ ! -f $T/classic-installed ]] || printf 'Alternative: /usr/bin/sudo.ws\n'
+      return 0 ;;
+    --set)
+      [[ $2 == sudo && ( $3 == /usr/bin/sudo.ws || $3 == /usr/lib/cargo/bin/sudo ) ]] || return 1
+      [[ $3 != /usr/bin/sudo.ws || $alternative_set_failure == 0 ]] || return 1
+      printf '%s\n' "$3" >"$T/alternative-value" ;;
+    *) return 1 ;;
+  esac
+}
+apt_install() {
+  [[ $* == sudo ]] || return 1
+  printf 'apt sudo\n' >>"$T/alternatives-calls"
+  : >"$T/classic-installed"
+}
+change_begin() {
+  if [[ ${2:-} == sudo-alternative ]]; then CHG_ID=20261218-120000-1; else CHG_ID=20261218-120001-1; fi
+  CHG_DIR="$VH_CHANGES/$CHG_ID"
+  mkdir -p "$CHG_DIR" || return 1
+  change_status pending
+}
+change_status() { printf '%s\n' "$1" >"$CHG_DIR/status"; }
+change_rollback() {
+  local record="$VH_CHANGES/$1"
+  if [[ -f $record/sudo-alternative.prev ]]; then
+    if access_sudo_alternative_restore "$record"; then
+      printf 'rolled_back\n' >"$record/status"
+    else
+      printf 'rollback_failed\n' >"$record/status"
+      return 1
+    fi
+  else
+    rm -f -- "$grant_rule" && printf 'rolled_back\n' >"$record/status"
+  fi
+}
+for scenario in installed package refused eof set-failure; do
+  reset_grant_fixture
+  rm -rf -- "$VH_CHANGES"
+  rm -f -- "$T/classic-installed" "$T/alternatives-calls"
+  mkdir -p "$VH_CHANGES"
+  printf '/usr/lib/cargo/bin/sudo\n' >"$T/alternative-value"
+  [[ $scenario == package ]] || : >"$T/classic-installed"
+  alternative_set_failure=0
+  [[ $scenario != set-failure ]] || alternative_set_failure=1
+  cp "$PAM_SUDO" "$T/switch-pam-before"
+  cp --remove-destination "$SUDOERS_MAIN" "$T/switch-sudoers-before" || exit 1
+  result=0
+  case $scenario in
+    installed) grant_call <<<$'yes\nyes' || result=$? ;;
+    package) grant_call <<<$'yes\nyes\nyes' || result=$? ;;
+    refused) grant_call <<<no || result=$? ;;
+    eof) grant_call </dev/null || result=$? ;;
+    set-failure) grant_call <<<yes || result=$? ;;
+  esac
+  if [[ $scenario == installed || $scenario == package ]]; then
+    [[ $result == 0 && -f $grant_rule && $(cat "$T/alternative-value") == /usr/bin/sudo.ws &&
+      $(cat "$VH_CHANGES/20261218-120000-1/status") == applied &&
+      $(cat "$VH_CHANGES/20261218-120001-1/status") == applied ]] || { echo "FAIL $scenario switch-to-grant transaction"; cat "$T/output"; fail=1; }
+    [[ $scenario != package ]] || grep -Fxq 'apt sudo' "$T/alternatives-calls" || { echo 'FAIL package-to-grant omitted apt'; fail=1; }
+  else
+    [[ $result != 0 && ! -e $grant_rule && $(cat "$T/alternative-value") == /usr/lib/cargo/bin/sudo ]] || { echo "FAIL $scenario reached authorization"; fail=1; }
+  fi
+  cmp -s "$PAM_SUDO" "$T/switch-pam-before" && cmp -s "$SUDOERS_MAIN" "$T/switch-sudoers-before" &&
+    [[ ! -e $PAM_ACCESS_SUDO && ! -e $SUDOERS_ACCESS ]] || { echo "FAIL $scenario switch/grant changed authentication"; fail=1; }
+done
 
 ((fail == 0)) && echo 'PASS access-sudo'
 exit "$fail"

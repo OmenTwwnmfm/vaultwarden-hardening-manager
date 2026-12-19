@@ -49,7 +49,7 @@ F2B_JAIL=${F2B_JAIL:-/etc/fail2ban/jail.d/vhm-sshd.local}
 SYSCTL_FILE=${SYSCTL_FILE:-/etc/sysctl.d/90-vhm-hardening.conf}
 AUTO_UPGRADES=${AUTO_UPGRADES:-/etc/apt/apt.conf.d/20auto-upgrades}
 
-# [02] 和 [24] 共用建议值。反向路径过滤用宽松模式，以兼容 Docker 多网卡。
+# [02] 和 [25] 共用建议值。反向路径过滤用宽松模式，以兼容 Docker 多网卡。
 SYSCTL_PARAMS=(
   net.ipv4.tcp_syncookies=1
   net.ipv4.conf.all.rp_filter=2
@@ -89,8 +89,14 @@ source "$VH_DIR/lib/changes.sh"
 source "$VH_DIR/lib/ssh.sh"
 # shellcheck source=scripts/lib/access-sudo.sh
 source "$VH_DIR/lib/access-sudo.sh"
+# shellcheck source=scripts/lib/access-sudo-alternative.sh
+source "$VH_DIR/lib/access-sudo-alternative.sh"
+# shellcheck source=scripts/lib/access-su-restrict.sh
+source "$VH_DIR/lib/access-su-restrict.sh"
 # shellcheck source=scripts/lib/access-profiles.sh
 source "$VH_DIR/lib/access-profiles.sh"
+# shellcheck source=scripts/lib/access-status.sh
+source "$VH_DIR/lib/access-status.sh"
 # shellcheck source=scripts/lib/firewall.sh
 source "$VH_DIR/lib/firewall.sh"
 # shellcheck source=scripts/lib/panel.sh

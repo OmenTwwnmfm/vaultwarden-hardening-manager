@@ -103,7 +103,7 @@ sysctl_menu() {
   : >"$CHG_DIR/sysctl.prev"
   sysctl_snapshot
   {
-    echo "# 由 vhm 管理，可在 vhm [25] 中回滚"
+    echo "# 由 vhm 管理，可在 vhm [26] 中回滚"
     for p in "${SYSCTL_PARAMS[@]}"; do
       k=${p%%=*}
       [[ ${SYSCTL_VALUES[$k]+present} ]] || continue

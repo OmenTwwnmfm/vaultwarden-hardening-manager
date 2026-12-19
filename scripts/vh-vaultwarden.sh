@@ -331,18 +331,18 @@ set_data_permissions() (
   change_begin "收紧 Vaultwarden 数据目录敏感路径权限" vw-permissions || return 1
   if ! vw_permissions_apply "$CHG_DIR"; then
     if [[ -f $CHG_DIR/permissions.json ]]; then
-      change_rollback "$CHG_ID" || log_err "权限修改未能自动恢复，请在 [25] 重试"
+      change_rollback "$CHG_ID" || log_err "权限修改未能自动恢复，请在 [26] 重试"
     else
-      change_status rolled_back || log_err "无法关闭未应用的权限变更记录，请在 [25] 检查"
+      change_status rolled_back || log_err "无法关闭未应用的权限变更记录，请在 [26] 检查"
     fi
     return 1
   fi
   if vw_restart_check; then
     change_status applied
-    log_ok "数据路径权限已收紧（变更 $CHG_ID，可在 [25] 回滚）"
+    log_ok "数据路径权限已收紧（变更 $CHG_ID，可在 [26] 回滚）"
   else
     log_err "重启或健康检查失败，正在恢复原权限并重启 Vaultwarden……"
-    change_rollback "$CHG_ID" || { log_err "权限回滚失败，请立即在 [25] 重试"; rc=1; }
+    change_rollback "$CHG_ID" || { log_err "权限回滚失败，请立即在 [26] 重试"; rc=1; }
     rc=1
   fi
   return "$rc"

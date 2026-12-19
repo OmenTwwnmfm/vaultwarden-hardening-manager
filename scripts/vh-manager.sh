@@ -160,7 +160,7 @@ offer_update() {
   log_ok "已更新到 $target_label，重新进入菜单"
 }
 
-update_source() { # 菜单 [27]
+update_source() { # 菜单 [28]
   local rc=0
   log_info "正在检查 GitHub 更新……"
   source_check || rc=$?
@@ -198,7 +198,7 @@ auto_update_pending() {
     "$VH_EXIT_MENU") return 0 ;;
     "$VH_EXIT_INPUT_EOF") exit 0 ;;
   esac
-  log_info "本次未更新；可随时在 [27] 检查更新，或在 $VH_CONF 中设置 AUTO_UPDATE=off 关闭启动检查"
+  log_info "本次未更新；可随时在 [28] 检查更新，或在 $VH_CONF 中设置 AUTO_UPDATE=off 关闭启动检查"
 }
 
 # 状态面板：每项都容错，读不到就显示「未知」
@@ -299,36 +299,37 @@ sections = [
         "[02] VPS 安全体检（含 Docker，可按项处理）"]),
     ("02 · SSH 登录安全", [
         "[03] SSH 状态（端口、登录方式、2FA、当前会话）",
-        "[04] 管理登录密钥（列出 / 添加 / 删除）",
-        "[05] 修改 SSH 端口",
-        "[06] SSH 登录方式（账号、认证、sudo 与 root SSH）",
-        "[07] 2FA 管理（二维码 / 重新绑定 / 应急码 / 关闭）",
-        "[08] 登录记录（成功、失败、来源 IP）"]),
+        "[04] 密码管理（root / 普通用户，修改后核对）",
+        "[05] 密钥管理（按用户：列出 / 添加 / 删除）",
+        "[06] 2FA 管理（按用户和用途：二维码 / 重绑 / 应急码）",
+        "[07] 修改 SSH 端口（自动放通 iptables / UFW）",
+        "[08] SSH 登录方式（账号、认证、sudo 与 root SSH）",
+        "[09] 登录记录（成功、失败、来源 IP）"]),
     ("03 · 1Panel 面板", [
-        "[09] 面板状态（版本、端口、安全入口、放行范围）",
-        "[10] 修改面板端口",
-        "[11] 修改面板用户名 / 密码",
-        "[12] 切换监听地址（IPv4 / IPv6）",
-        "[13] 启动 / 停止 / 重启 1Panel",
-        "[14] 应急重置（安全入口、授权 IP、两步验证等）"]),
+        "[10] 面板状态（版本、端口、安全入口、放行范围）",
+        "[11] 修改面板端口",
+        "[12] 修改面板用户名 / 密码",
+        "[13] 切换监听地址（IPv4 / IPv6）",
+        "[14] 启动 / 停止 / 重启 1Panel",
+        "[15] 应急重置（安全入口、授权 IP、两步验证等）"]),
     ("04 · 防火墙（与 1Panel 同步）", [
-        "[15] 防火墙规则（iptables / UFW；nftables 只读）"]),
+        "[16] 防火墙规则（iptables / UFW；nftables 只读）"]),
     ("05 · Fail2Ban", [
-        "[16] 安装 / 修改 SSH 防护配置（端口自动同步）",
-        "[17] 状态、封禁列表、解封 IP"]),
+        "[17] 安装 / 修改 SSH 防护配置（端口自动同步）",
+        "[18] 状态、封禁列表、解封 IP"]),
     ("06 · Vaultwarden", [
-        "[18] 状态总览（注册、邀请、后台、版本）",
-        "[19] 开启 / 关闭注册",
-        "[20] 后台 ADMIN（开启 / 更换令牌 / 关闭）",
-        "[21] 用户列表",
-        "[22] 安全选项（含 DOMAIN 与数据目录权限）"]),
+        "[19] 状态总览（注册、邀请、后台、版本）",
+        "[20] 开启 / 关闭注册",
+        "[21] 后台 ADMIN（开启 / 更换令牌 / 关闭）",
+        "[22] 用户列表",
+        "[23] 安全选项（含 DOMAIN 与数据目录权限）"]),
     ("07 · 系统加固", [
-        "[23] 自动安全更新",
-        "[24] 内核网络参数加固"]),
+        "[24] 自动安全更新",
+        "[25] 内核网络参数加固"]),
     ("08 · 系统维护", [
-        "[25] 变更记录与回滚（含删除记录）",
-        "[26] 生成脱敏诊断报告",
-        "[27] 检查 / 更新项目源码"]),
+        "[26] 变更记录与回滚（含删除记录）",
+        "[27] 生成脱敏诊断报告",
+        "[28] 检查 / 更新项目源码"]),
 ]
 for title, items in sections:
     row(title)
@@ -364,30 +365,31 @@ while true; do
     01 | 1) run_manager_action first_setup ;;
     02 | 2) run vh-checkup.sh interactive ;;
     03 | 3) run vh-ssh.sh status ;;
-    04 | 4) run vh-ssh.sh keys ;;
-    05 | 5) run vh-ssh.sh port ;;
-    06 | 6) run vh-ssh.sh auth-mode ;;
-    07 | 7) run vh-ssh.sh 2fa-manage ;;
-    08 | 8) run vh-ssh.sh logins ;;
-    09 | 9) run vh-panel.sh status ;;
-    10) run vh-panel.sh port ;;
-    11) run vh-panel.sh account ;;
-    12) run vh-panel.sh listen ;;
-    13) run vh-panel.sh service ;;
-    14) run vh-panel.sh reset ;;
-    15) run vh-firewall.sh menu ;;
-    16) run vh-fail2ban.sh setup ;;
-    17) run vh-fail2ban.sh manage ;;
-    18) run vh-vaultwarden.sh status ;;
-    19) run vh-vaultwarden.sh signups ;;
-    20) run vh-vaultwarden.sh admin ;;
-    21) run vh-vaultwarden.sh users ;;
-    22) run vh-vaultwarden.sh options ;;
-    23) run vh-system.sh auto-updates ;;
-    24) run vh-system.sh sysctl ;;
-    25) run vh-changes.sh menu ;;
-    26) run vh-diagnose.sh ;;
-    27) run_manager_action update_source ;;
+    04 | 4) run vh-ssh.sh passwords ;;
+    05 | 5) run vh-ssh.sh keys ;;
+    06 | 6) run vh-ssh.sh 2fa-manage ;;
+    07 | 7) run vh-ssh.sh port ;;
+    08 | 8) run vh-ssh.sh auth-mode ;;
+    09 | 9) run vh-ssh.sh logins ;;
+    10) run vh-panel.sh status ;;
+    11) run vh-panel.sh port ;;
+    12) run vh-panel.sh account ;;
+    13) run vh-panel.sh listen ;;
+    14) run vh-panel.sh service ;;
+    15) run vh-panel.sh reset ;;
+    16) run vh-firewall.sh menu ;;
+    17) run vh-fail2ban.sh setup ;;
+    18) run vh-fail2ban.sh manage ;;
+    19) run vh-vaultwarden.sh status ;;
+    20) run vh-vaultwarden.sh signups ;;
+    21) run vh-vaultwarden.sh admin ;;
+    22) run vh-vaultwarden.sh users ;;
+    23) run vh-vaultwarden.sh options ;;
+    24) run vh-system.sh auto-updates ;;
+    25) run vh-system.sh sysctl ;;
+    26) run vh-changes.sh menu ;;
+    27) run vh-diagnose.sh ;;
+    28) run_manager_action update_source ;;
     *) log_warn "无效选项：$c"; sleep 1 ;;
   esac
 done

@@ -16,7 +16,7 @@ dropin_add() {
   local dir
   dir=$(dirname "$SSHD_DROPIN")
   [[ -d $dir ]] || install -d -m 755 -- "$dir" || return 1
-  [[ -f $SSHD_DROPIN ]] || printf '# 由 vhm 管理，请勿手动修改；可在 vhm [25] 中回滚\n' >"$SSHD_DROPIN" || return 1
+  [[ -f $SSHD_DROPIN ]] || printf '# 由 vhm 管理，请勿手动修改；可在 vhm [26] 中回滚\n' >"$SSHD_DROPIN" || return 1
   printf '%s %s\n' "$1" "$2" >>"$SSHD_DROPIN" || return 1
   chmod 600 "$SSHD_DROPIN"
 }
@@ -102,7 +102,7 @@ expect_ports() {
 }
 
 change_port() {
-  local cur new p others current_ports sync_socket=0
+  local cur new p others current_ports sync_socket=0 sync_f2b=0 firewall_backend
   local hooks=(sshd)
   title "修改 SSH 端口"
   current_ports=$(effective_ports) || { log_err "无法读取当前 SSH 生效端口：$(sshd_eff_err)"; return 1; }
@@ -125,41 +125,79 @@ change_port() {
   done
   others=$(grep -lisE '^[[:space:]]*Port[[:space:]=]' "$(dirname "$SSHD_DROPIN")"/*.conf 2>/dev/null | grep -vF "$SSHD_DROPIN" || true)
   [[ -n $others ]] && log_warn "以下文件也设置了 Port；如果旧端口不能关闭，本次会回滚：$others"
-  wait_port_allowed "$new" || return "$(_ssh_input_status "$?" 0)"
+  firewall_backend=$(fw_type)
+  case $firewall_backend in
+    1panel-iptables|ufw)
+      echo "将自动向 $(fw_label "$firewall_backend") 放通 $new/tcp（所有来源；受云安全组和其他前置规则限制）。"
+      echo '仅撤销本次新建的带标记规则；SSH、socket 与 Fail2Ban 配置使用同一记录回滚。'
+      ;;
+    nftables|1panel-nftables)
+      log_warn "nftables 只读，请先按实际表/链手动放通 tcp dport $new，例如 nft insert rule inet <表> <input链> tcp dport $new accept；不要照抄表名。"
+      VH_ASSUME_YES=0 confirm_yes '已在真实 nftables input 链和云安全组放通新端口？手动规则不能由本记录回滚' || return "$(_ssh_input_status "$?" 0)"
+      ;;
+    none)
+      VH_ASSUME_YES=0 confirm_yes '未识别活动主机防火墙；已人工核对本机规则及云安全组允许新端口？' || return "$(_ssh_input_status "$?" 0)"
+      ;;
+    *)
+      log_warn "$(fw_label "$firewall_backend") 不支持自动写入；请人工放通，vhm 不会声称已放通。"
+      wait_port_allowed "$new" || return "$(_ssh_input_status "$?" 0)"
+      ;;
+  esac
   echo
   echo "步骤：先同时监听 ${cur[*]} 和 $new → 你用新端口登录确认 → 关闭旧端口。"
   [[ -f $F2B_JAIL ]] && echo "Fail2Ban 的 SSH 防护会自动同步到端口 $new。"
-  confirm_yes "确认把 SSH 端口改为 $new？" || return "$(_ssh_input_status "$?" 0)"
+  VH_ASSUME_YES=0 confirm_yes "确认把 SSH 端口改为 $new，并执行上述防火墙动作？保留旧窗口和应急控制台" || return "$(_ssh_input_status "$?" 0)"
 
-  if [[ -f $F2B_JAIL ]]; then hooks+=(fail2ban); fi
+  if [[ -f $F2B_JAIL ]]; then hooks+=(fail2ban); sync_f2b=1; fi
+  case $firewall_backend in 1panel-iptables|ufw) hooks=(firewall "${hooks[@]}") ;; esac
   if socket_needs_port_sync; then sync_socket=1; fi
-  change_begin "SSH 端口 ${cur[*]} → $new" "${hooks[@]}"
+  change_begin "SSH 端口 ${cur[*]} → $new" "${hooks[@]}" || return 1
   if ! { change_track "$SSHD_CONFIG" && change_track "$SSHD_DROPIN" &&
     { ((sync_socket == 0)) || change_track "$SSH_SOCKET_DROPIN"; } &&
-    { ((${#hooks[@]} == 1)) || change_track "$F2B_JAIL"; }; }; then
+    { ((sync_f2b == 0)) || change_track "$F2B_JAIL"; }; }; then
     log_err "无法保存修改前的配置，未修改 SSH 配置"
     change_status rolled_back
     return 1
   fi
   guard_start || return 1
-  if ! { ensure_include && set_ports "$sync_socket" "${cur[@]}" "$new" && expect_ports "${cur[@]}" "$new"; }; then
+  case $firewall_backend in
+    1panel-iptables|ufw)
+      if ! bash "$VH_DIR/vh-firewall.sh" ssh-open "$CHG_DIR" "$new" "$firewall_backend"; then
+        log_err '放通失败，未修改 sshd 端口，正在撤销本次规则'
+        guard_abort
+        return 1
+      fi
+      ;;
+  esac
+  if ! (
+    exec 7>"$CHG_DIR/.lock" && flock -w 5 7 || exit 1
+    [[ $(cat "$CHG_DIR/status") == pending ]] || exit 1
+    ensure_include && set_ports "$sync_socket" "${cur[@]}" "$new" && expect_ports "${cur[@]}" "$new"
+  ); then
     guard_abort
     return 1
   fi
   test_ssh_change "$(test_cmd "$new")" || return "$?"
 
   # 第二步：关闭旧端口
-  if ! { set_ports "$sync_socket" "$new" && expect_ports "$new" && ssh_reload; }; then
-    log_err "关闭旧端口失败，正在回滚"
+  if ! (
+    exec 7>"$CHG_DIR/.lock" && flock -w 5 7 || exit 1
+    [[ $(cat "$CHG_DIR/status") == pending ]] || exit 1
+    set_ports "$sync_socket" "$new" && expect_ports "$new" && ssh_reload || exit 1
+    if ((sync_f2b)); then
+      sed -i -E "s/^[[:space:]]*port[[:space:]]*=.*/port = $new/" "$F2B_JAIL" && f2b_reload || exit 1
+    fi
+  ); then
+    log_err '关闭旧端口或 Fail2Ban 同步失败，正在回滚 SSH 和本次防火墙规则'
     guard_abort
     return 1
   fi
-  if ((${#hooks[@]} > 1)); then
-    sed -i -E "s/^[[:space:]]*port[[:space:]]*=.*/port = $new/" "$F2B_JAIL" && f2b_reload ||
-      log_warn "Fail2Ban 端口同步失败，请在 [16] 重新保存配置"
-  fi
   guard_confirm || return 1
-  log_ok "SSH 端口已改为 $new。验证旧端口不再监听后，可删除原防火墙规则"
+  log_ok "SSH 端口已改为 $new。旧端口防火墙规则默认保留；回滚见 [26]。"
+  if VH_ASSUME_YES=0 confirm_yes '现在到防火墙管理检查并选择删除旧端口规则？此操作单独确认/记录，不会自动删除原规则'; then
+    bash "$VH_DIR/vh-firewall.sh" menu
+  fi
+  return 0
 }
 
 disable_x11_forwarding() {
@@ -207,5 +245,5 @@ disable_x11_forwarding() {
   fi
   test_ssh_change "ssh -o ControlMaster=no -o ControlPath=none -p $port $test_user@$host" || return "$?"
   guard_confirm || return 1
-  log_ok "X11 转发已关闭（变更 $CHG_ID，可在 [25] 回滚）"
+  log_ok "X11 转发已关闭（变更 $CHG_ID，可在 [26] 回滚）"
 }

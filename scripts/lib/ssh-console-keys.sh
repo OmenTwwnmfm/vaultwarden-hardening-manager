@@ -23,13 +23,13 @@ session_fp() {
   local a
   read -r -a a <<<"${SSH_CONNECTION:-}"
   [[ -n ${a[1]:-} ]] || return 0
-  auth_log 2 | grep -F "Accepted publickey for root from ${a[0]} port ${a[1]} " | tail -n1 | grep -Eo 'SHA256:[A-Za-z0-9+/=]+' || true
+  auth_log 2 | grep -F "Accepted publickey for ${KEY_USER:-root} from ${a[0]} port ${a[1]} " | tail -n1 | grep -Eo 'SHA256:[A-Za-z0-9+/=]+' || true
 }
 
 list_keys() {
   load_keys
   if ((${#KEY_FP[@]} == 0)); then
-    log_warn "root 没有可用的登录密钥（$ROOT_KEYS）"
+    log_warn "${KEY_USER:-root} 没有可用的登录密钥（$ROOT_KEYS）"
     return 0
   fi
   local i cur mark
@@ -62,14 +62,19 @@ add_key() {
   for k in "${KEY_FP[@]}"; do
     [[ $k == "$fp" ]] && { log_info "该密钥已存在（$fp）"; return 0; }
   done
-  confirm_yes "添加密钥 $fp 到 root 的授权列表？" || return "$(_ssh_input_status "$?" 0)"
-  change_begin "添加 root 登录密钥 $fp"
-  install -d -m 700 "$(dirname "$ROOT_KEYS")"
-  change_track "$ROOT_KEYS" || return 1
-  if [[ -s $ROOT_KEYS && -n $(tail -c1 "$ROOT_KEYS") ]]; then echo >>"$ROOT_KEYS"; fi
-  printf '%s\n' "$line" >>"$ROOT_KEYS"
-  chmod 600 "$ROOT_KEYS"
-  change_status applied
+  VH_ASSUME_YES=0 confirm_yes "添加密钥 $fp 到 ${KEY_USER:-root} 的授权列表？可在 [26] 回滚" || return "$(_ssh_input_status "$?" 0)"
+  access_safe_path "$ROOT_KEYS" || return 1
+  change_begin "添加 ${KEY_USER:-root} 登录密钥 $fp" || return 1
+  change_track "$ROOT_KEYS" || { change_status rolled_back; return 1; }
+  if [[ ! -d $(dirname "$ROOT_KEYS") ]] && ! install -d -o root -g root -m "${KEY_DIR_MODE:-700}" "$(dirname "$ROOT_KEYS")"; then
+    change_status rolled_back
+    return 1
+  fi
+  if ! { { [[ ! -f $ROOT_KEYS ]] || cat -- "$ROOT_KEYS"; printf '\n%s\n' "$line"; } |
+    access_write "$ROOT_KEYS" "${KEY_FILE_MODE:-600}" && change_status applied; }; then
+    change_rollback "$CHG_ID"
+    return 1
+  fi
   log_ok "已添加。建议另开窗口用新密钥登录试一下"
 }
 
@@ -82,29 +87,57 @@ del_key() {
   [[ $n != 0 ]] || return 0
   i=$((n - 1))
   if ((${#KEY_FP[@]} == 1)); then
+    if [[ ${KEY_USER:-root} == "$(access_user 2>/dev/null)" || ${KEY_USER:-root} == "$(access_single_user 2>/dev/null)" ]]; then
+      log_err '这是管理员/唯一 SSH 入口的最后一把密钥，删除会切断唯一入口，已拒绝'
+      return 1
+    fi
     log_err "这是唯一的登录密钥，删除后将无法登录，已拒绝"
     return 1
   fi
   cur=$(session_fp)
+  if [[ -z $cur ]]; then
+    local login
+    login=$(ssh_login_user) || login=''
+    if [[ $login == "${KEY_USER:-root}" || ( -n ${SSH_CONNECTION:-} && -z $login ) ]]; then
+      log_err '无法确认当前会话密钥指纹，拒绝删除；请从可确认的另一把密钥会话或应急控制台操作'
+      return 1
+    fi
+  fi
   if [[ -n $cur && ${KEY_FP[$i]} == "$cur" ]]; then
     log_err "这是当前会话正在使用的密钥。请先用其他密钥登录，再删除它"
     return 1
   fi
-  confirm_yes "删除密钥 ${KEY_FP[$i]}  ${KEY_DESC[$i]}？" || return "$(_ssh_input_status "$?" 0)"
-  change_begin "删除 root 登录密钥 ${KEY_FP[$i]}"
-  change_track "$ROOT_KEYS" || return 1
-  sed -i "${KEY_LINE[$i]}d" "$ROOT_KEYS"
-  change_status applied
-  log_ok "已删除（可在 [25] 回滚）"
+  VH_ASSUME_YES=0 confirm_yes "删除 ${KEY_USER:-root} 的密钥 ${KEY_FP[$i]} ${KEY_DESC[$i]}？影响后续登录，可在 [26] 回滚" || return "$(_ssh_input_status "$?" 0)"
+  access_safe_path "$ROOT_KEYS" || return 1
+  change_begin "删除 ${KEY_USER:-root} 登录密钥 ${KEY_FP[$i]}" || return 1
+  change_track "$ROOT_KEYS" || { change_status rolled_back; return 1; }
+  if ! { sed "${KEY_LINE[$i]}d" "$ROOT_KEYS" | access_write "$ROOT_KEYS" "${KEY_FILE_MODE:-600}" && change_status applied; }; then
+    change_rollback "$CHG_ID"
+    return 1
+  fi
+  log_ok "已删除（可在 [26] 回滚）"
 }
 
 keys_menu() {
-  if access_active || access_profile_get root >/dev/null 2>&1; then
-    log_info "已按用户配置 SSH，公钥使用 $ACCESS_KEYS_DIR/<用户名>（root 管理，644）。此处不修改旧 root 密钥；如需替换，可先在 [25] 回滚对应登录方式，再通过 [06] 重新配置。"
-    return 0
+  bash "$VH_DIR/vh-access.sh" keys-menu
+}
+
+access_keys_menu() (
+  local user mode legacy_root=$ROOT_KEYS
+  access_profile_list >/dev/null || { log_err '受管 SSH 状态无法确认，未进入密钥修改'; return 1; }
+  user=$(access_choose_user) || return "$(_ssh_input_status "$?" 0)"
+  access_context "$user" || return 1
+  local KEY_USER=$user KEY_FILE_MODE=644 KEY_DIR_MODE=755 ROOT_KEYS=$ACCESS_KEY_FILE
+  if [[ $user == root ]] && ! access_profile_get root >/dev/null 2>&1; then
+    ROOT_KEYS=$legacy_root
+    KEY_FILE_MODE=600 KEY_DIR_MODE=700
   fi
+  access_safe_path "$ROOT_KEYS" || return 1
+  access_status_user "$user"
+  mode=$(access_profile_get "$user" 2>/dev/null) || mode=''
+  [[ $user == root || $mode == key* ]] || log_warn '此用户尚未使用受管公钥路径；添加后请在 [08] 配置对应 SSH 登录方式。'
   while true; do
-    title "root 登录密钥（$ROOT_KEYS）"
+    title "$user 登录密钥（$ROOT_KEYS）"
     list_keys
     echo
     echo "  [1] 添加密钥   [2] 删除密钥   [0] 返回"
@@ -118,4 +151,4 @@ keys_menu() {
     esac
     case $rc in 90 | 91) return "$rc" ;; esac
   done
-}
+)

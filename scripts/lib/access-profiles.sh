@@ -13,7 +13,7 @@ access_profile_pam() {
 _access_profile_modules() {
   local mode=$1 name path found
   local modules=(pam_succeed_if pam_deny pam_permit)
-  case $mode in password|password_totp|key_password_totp) modules+=(pam_unix) ;; esac
+  case $mode in password|password_totp|key_password|key_password_totp) modules+=(pam_unix) ;; esac
   case $mode in *_totp) modules+=(pam_google_authenticator) ;; esac
   for name in "${modules[@]}"; do
     found=0
@@ -43,7 +43,7 @@ from pathlib import Path
 (operation, user, mode, key, secret, requested_root_policy, owner, ssh_config, pam_service, pam_legacy,
  state_file, profile_prefix, common_auth) = sys.argv[1:]
 owner = int(owner)
-MODES = {'password', 'key', 'password_totp', 'key_totp', 'key_password_totp'}
+MODES = {'password', 'key', 'password_totp', 'key_totp', 'key_password', 'key_password_totp'}
 ROOT_POLICIES = ('no', 'yes', 'prohibit-password')
 BEGIN_SSH = '# BEGIN vhm user profiles'
 END_SSH = '# END vhm user profiles'
@@ -97,10 +97,10 @@ def valid_user(value):
     return bool(re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', value))
 
 def wants_key(value):
-    return value in ('key', 'key_totp', 'key_password_totp')
+    return value in ('key', 'key_totp', 'key_password', 'key_password_totp')
 
 def wants_password(value):
-    return value in ('password', 'password_totp', 'key_password_totp')
+    return value in ('password', 'password_totp', 'key_password', 'key_password_totp')
 
 def wants_totp(value):
     return value.endswith('_totp')
@@ -141,7 +141,7 @@ def read_state():
     ssh_user = data.get('ssh_user', '')
     if ('ssh_user' in data and (not isinstance(ssh_user, str) or not valid_user(ssh_user) or
             ssh_user == 'root' or root_policy != 'no' or
-            profiles.get(ssh_user, {}).get('mode') != 'key_password_totp')):
+            profiles.get(ssh_user, {}).get('mode') not in ('key', 'key_totp', 'key_password', 'key_password_totp'))):
         refuse('仅允许单个普通用户 SSH 的元数据无效，需先回滚或人工审核')
     return profiles, root_policy, ssh_user
 
@@ -206,9 +206,10 @@ def render_ssh(profiles, root_policy, ssh_user):
         mode = entry['mode']
         methods = {'password': 'password', 'key': 'publickey', 'password_totp': 'keyboard-interactive:pam',
                    'key_totp': 'publickey,keyboard-interactive:pam',
+                   'key_password': 'publickey,password',
                    'key_password_totp': 'publickey,keyboard-interactive:pam'}[mode]
         lines += ['    AuthenticationMethods ' + methods,
-                  '    PasswordAuthentication ' + ('yes' if mode == 'password' else 'no'),
+                  '    PasswordAuthentication ' + ('yes' if mode in ('password', 'key_password') else 'no'),
                   '    PubkeyAuthentication ' + ('yes' if wants_key(mode) else 'no'),
                   '    KbdInteractiveAuthentication ' + ('yes' if wants_totp(mode) else 'no'),
                   '    PermitEmptyPasswords no']
@@ -381,8 +382,8 @@ try:
         refuse('无效的用户 SSH profile 操作')
     if operation in ('single-check', 'single-apply') and (user == 'root' or (ssh_user and ssh_user != user)):
         refuse('SSH 单用户入口必须为指定普通用户；更换入口请先回滚原变更')
-    if ssh_user == user and mode != 'key_password_totp':
-        refuse('SSH 唯一入口必须保留密钥、密码和 TOTP；更换认证方式请先回滚原变更')
+    if ssh_user == user and mode != profiles[user]['mode']:
+        refuse('SSH 唯一入口不可原地切换认证方式；请先回滚原变更')
     if requested_root_policy:
         if (operation != 'apply' or user != 'root' or
                 requested_root_policy != ('prohibit-password' if mode == 'key' else 'yes')):
@@ -402,13 +403,13 @@ try:
     if operation in ('check', 'single-check'):
         sys.exit(0)
     if operation == 'single-apply':
-        if profiles.get(user, {}).get('mode') != 'key_password_totp':
-            refuse('必须先配置普通用户的密钥、密码和 TOTP 登录')
+        if profiles.get(user, {}).get('mode') != mode or not wants_key(mode):
+            refuse('必须先配置匹配的普通用户密钥登录方式')
         ensure_state_parent()
         write_ssh_state(ssh_base, profiles, 'no', user)
         sys.exit(0)
     if operation == 'disable-root':
-        if user == 'root' or profiles.get(user, {}).get('mode') != 'key_password_totp':
+        if user == 'root' or profiles.get(user, {}).get('mode') != mode or not wants_key(mode):
             refuse('必须先配置替代 root SSH 的普通管理员')
         write_ssh_state(ssh_base, profiles, 'no', ssh_user)
         sys.exit(0)
@@ -458,7 +459,7 @@ access_profile_track() {
   while IFS= read -r path; do change_track "$path" || return 1; done <<<"$paths"
 }
 access_profile_apply() { _access_profile_policy apply "$1" "$2" "${3:-}" "${4:-}" "${5:-}"; }
-access_profile_disable_root() { _access_profile_policy disable-root "$1" key_password_totp; }
+access_profile_disable_root() { _access_profile_policy disable-root "$1" "${2:-key_password_totp}"; }
 access_profile_verify() { _access_profile_policy verify "$1" "$2" "${3:-}" "${4:-}"; }
 
 access_root_policy() { _access_profile_policy root-policy; }
@@ -472,6 +473,7 @@ access_root_apply() { _access_profile_policy root-apply; }
 access_single_user() { _access_profile_policy single-user; }
 access_single_preflight() { access_profile_preflight "$1" key_password_totp && _access_profile_policy single-check "$1" key_password_totp; }
 access_single_apply() { _access_profile_policy single-apply "$1" key_password_totp; }
+access_admin_whitelist() { _access_profile_policy single-apply "$1" "$2"; }
 access_single_expect() {
   local user=$1 candidate addr actual eff connection=${SSH_CONNECTION:-}
   [[ $(access_single_user) == "$user" ]] || return 1
@@ -495,6 +497,7 @@ access_profile_expect() { # 真实 sshd -T -C 验收，不允许退回全局显�
   case $mode in
     password) method=password; password=yes ;;
     key) method=publickey; pubkey=yes ;;
+    key_password) method=publickey,password; pubkey=yes; password=yes ;;
     password_totp) method=keyboard-interactive:pam; kbd=yes ;;
     key_totp|key_password_totp) method=publickey,keyboard-interactive:pam; pubkey=yes; kbd=yes ;;
     *) return 1 ;;

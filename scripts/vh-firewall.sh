@@ -464,7 +464,7 @@ add_rule() {
     ufw_add "$action" "$proto" "$port" "$source" "$position" "$comment"
   fi || { log_err "添加失败，正在撤销"; change_rollback "$CHG_ID"; return 1; }
   change_status applied
-  log_ok "规则已生效并保存，1Panel 防火墙页面刷新即可看到（变更 $CHG_ID，可在 [25] 回滚）"
+  log_ok "规则已生效并保存，1Panel 防火墙页面刷新即可看到（变更 $CHG_ID，可在 [26] 回滚）"
 }
 
 delete_rule() {
@@ -521,7 +521,7 @@ delete_rule() {
     ufw_del_comment "$rule_id" 1 "$UFW_BEFORE_HASH" || { change_rollback "$CHG_ID"; return 1; }
   fi
   change_status applied
-  log_ok "规则已删除（变更 $CHG_ID，可在 [25] 回滚）"
+  log_ok "规则已删除（变更 $CHG_ID，可在 [26] 回滚）"
 }
 
 menu() {
@@ -540,7 +540,7 @@ menu() {
     show_rules "$be"
     echo
     if [[ $be == nftables ]]; then
-      echo 'nftables 已识别；vhm [15] 当前只读展示，端口放行与规则修改请在 1Panel 或系统对应的 nftables 管理方式中操作。'
+      echo 'nftables 已识别；vhm [16] 当前只读展示，端口放行与规则修改请在 1Panel 或系统对应的 nftables 管理方式中操作。'
       echo '  [3] 刷新   [0] 返回'
       choice=$(read_choice '请选择：' '0 3') || return "$(input_exit_status "$?" 0)"
       [[ $choice == 3 ]] && continue
@@ -570,6 +570,12 @@ restore() {
   for ((i = ${#lines[@]} - 1; i >= 0; i--)); do
     IFS=$'\t' read -r kind a b c d e pos before after <<<"${lines[$i]}"
     case $kind in
+      delete-id)
+        local raw
+        raw=$(ipt_find_id "$a" "$b") || { rc=1; continue; }
+        [[ -z $raw ]] || ipt_apply_line "$a" "${raw/#-A /-D }" || rc=1
+        touched+=("$a")
+        ;;
       delete)
         if ipt_has_line "$a" "$c"; then ipt_apply_line "$a" "${c/#-A /-D }" || rc=1; fi
         touched+=("$a")
@@ -600,6 +606,34 @@ restore() {
   return $rc
 }
 
+ssh_open_port() (
+  local record=$1 port=$2 expected=$3 actual family id
+  [[ $record == "$VH_CHANGES/"* && ${record##*/} =~ ^[0-9]{8}-[0-9]{6}-[0-9]+$ &&
+    $record == "$VH_CHANGES/${record##*/}" && -d $record && ! -L $record &&
+    ! -L $record/.lock && ! -L $record/status && ! -L $record/firewall-undo ]] || return 1
+  exec 7>"$record/.lock" && flock -w 60 7 || return 1
+  [[ $(cat "$record/status") == pending ]] || return 1
+  valid_port "$port" || return 1
+  actual=$(fw_type)
+  [[ $actual == "$expected" ]] || { log_err '防火墙后端发生变化，未放通'; return 1; }
+  FW_UNDO=$record/firewall-undo
+  id="$(date +%y%m%d%H%M%S)$(printf '%05d' "$RANDOM")"
+  case $actual in
+    1panel-iptables)
+      have_family ipv4 || return 1
+      for family in ipv4 ipv6; do
+        have_family "$family" || continue
+        record_undo delete-id "$family" "$id" || return 1
+        ipt_add "$family" allow tcp "$port" any 1 "$id" "vhm:$id SSH-$port" || return 1
+      done
+      ;;
+    ufw)
+      record_undo ufw-delete "vhm:$id SSH-$port" && ufw_add allow tcp "$port" any 1 "vhm:$id SSH-$port" || return 1
+      ;;
+    *) return 1 ;;
+  esac
+)
+
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   case ${1:-menu} in
     menu) need_root; with_lock menu ;;
@@ -607,6 +641,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
       [[ -d ${2:-} ]] || exit 1
       restore "$2"
       ;;
+    ssh-open) need_root; [[ $# == 4 ]] || exit 1; ssh_open_port "$2" "$3" "$4" ;;
     *) die "未知参数：$1" ;;
   esac
 fi

@@ -18,7 +18,7 @@ fixture() {
   SSH_SOCKET_DROPIN="$work/ssh.socket.conf" F2B_JAIL="$work/f2b.local"
   printf 'Port 22\n' >"$SSHD_CONFIG"
   printf '@include common-auth\n' >"$PAM_SSHD"
-  boot_fail=0 timer_fail=0 external_port=0
+  boot_fail=0 timer_fail=0 external_port=0 fixture_backend=none firewall_fail=0
 }
 
 systemctl() {
@@ -50,7 +50,21 @@ ssh_reload() {
   printf '%s %s\n' "$(<"$CHG_DIR/status")" "$(effective_ports | paste -sd, -)" >>"$work/reloads"
 }
 
-confirm_yes() { return 0; }
+confirm_yes() { [[ $1 != '现在到防火墙管理'* ]]; }
+fw_type() { printf '%s\n' "$fixture_backend"; }
+bash() {
+  [[ $1 == "$VH_DIR/vh-firewall.sh" ]] || { command bash "$@"; return "$?"; }
+  case $2 in
+    ssh-open)
+      [[ $3 == "$CHG_DIR" && $4 == 2202 && $5 == "$fixture_backend" ]] || fail 'firewall transaction arguments'
+      [[ $(<"$SSHD_CONFIG") == 'Port 22' && ! -e $SSHD_DROPIN ]] || fail 'firewall opened after sshd write'
+      printf '%s\n' "$5" >"$work/firewall-open"
+      ((firewall_fail == 0))
+      ;;
+    restore) : >"$work/firewall-restored" ;;
+    *) fail 'unexpected firewall invocation' ;;
+  esac
+}
 ss() { return 0; }
 wait_port_allowed() { return 0; }
 ssh_socket_used() { return 1; }
@@ -78,6 +92,22 @@ external_port=1
 change_port <<<$'2202\nyes' >"$work/output" 2>&1 && fail "port change accepted an extra effective port"
 [[ $(<"$work/reloads") == $'pending 22,2202\npending 22' ]] || fail "old configuration was not reloaded on validation failure"
 [[ $(<"$CHG_DIR/status") == rolled_back && ! -e $SSHD_DROPIN && -e $work/stopped ]] || fail "extra port was not rolled back"
+
+for fixture_backend in 1panel-iptables ufw nftables 1panel-nftables none; do
+  selected_backend=$fixture_backend
+  fixture "backend-$selected_backend"
+  fixture_backend=$selected_backend
+  change_port <<<$'2202\nyes' >"$work/output" 2>&1 || { cat "$work/output"; fail "port backend $fixture_backend"; }
+  [[ $(<"$CHG_DIR/status") == confirmed ]] || fail 'backend transaction unconfirmed'
+  case $fixture_backend in
+    1panel-iptables|ufw) [[ $(<"$work/firewall-open") == "$fixture_backend" ]] || fail 'automatic firewall missing' ;;
+    *) [[ ! -e $work/firewall-open ]] || fail 'readonly/manual backend modified' ;;
+  esac
+done
+fixture firewall-failure
+fixture_backend=ufw firewall_fail=1
+change_port <<<2202 >"$work/output" 2>&1 && fail 'firewall failure accepted'
+[[ $(<"$SSHD_CONFIG") == 'Port 22' && ! -e $SSHD_DROPIN && -e $work/firewall-restored && $(<"$CHG_DIR/status") == rolled_back ]] || fail 'firewall failure changed sshd or skipped rollback'
 
 fixture confirmation-failure
 change_begin 'test change'

@@ -3,7 +3,7 @@
 # 防火墙后端识别与端口放行判断；由 vh-common.sh 加载，不要单独执行
 
 # ---------- 防火墙 / Fail2Ban / sysctl ----------
-# 防火墙规则由 1Panel 和 vhm [15] 共同管理，两者读写同一后端。1Panel（iptables）使用 1PANEL_BASIC_BEFORE / 1PANEL_BASIC /
+# 防火墙规则由 1Panel 和 vhm [16] 共同管理，两者读写同一后端。1Panel（iptables）使用 1PANEL_BASIC_BEFORE / 1PANEL_BASIC /
 # 1PANEL_BASIC_AFTER 三条链挂在 INPUT 上；系统端口放行通常在 BEFORE，用户规则在 BASIC，AFTER 末尾默认丢弃其余 TCP/UDP。
 ufw_run() { LANGUAGE=en_US:en LC_ALL=C vh_bounded 30 ufw "$@"; }
 FW_SNAPSHOT=0
@@ -175,7 +175,7 @@ wait_port_allowed() {
         return 0
         ;;
     esac
-    log_warn "防火墙尚未放行 $p/tcp。请在 1Panel →「主机」→「防火墙」或 vhm [15] 中放行端口 $p，协议 TCP。"
+    log_warn "防火墙尚未放行 $p/tcp。请在 1Panel →「主机」→「防火墙」或 vhm [16] 中放行端口 $p，协议 TCP。"
     echo "云服务器还要在服务商控制台的安全组里放行。"
     local prompt="放行后按 Enter 重新检查；输入 y 跳过检查（已用端口范围放行时）；输入 q 取消: "
     [[ ${VH_MENU_MODE:-0} != 1 ]] || prompt="放行后按 Enter 重新检查；输入 y 跳过检查（已用端口范围放行时）；输入 0 返回管理台: "

@@ -205,6 +205,7 @@ auth_mode_label() {
   case $1 in
     password) echo "密码登录（不建议）" ;;
     key) echo "密钥登录" ;;
+    key_password) echo "密钥 + 账户密码" ;;
     password_totp) echo "密码 + 动态口令" ;;
     key_totp) echo "密钥 + 动态口令（推荐）" ;;
     key_password_totp) echo "密钥 + 账户密码 + 动态口令" ;;
@@ -215,16 +216,12 @@ auth_mode_label() {
 }
 
 change_root_password() {
-  title "修改 root 系统密码"
-  echo "通过系统 passwd 修改，输入内容不会回显。vhm 不读取或保存新旧密码。"
-  confirm_yes "继续修改 root 密码？" || return "$(_ssh_input_status "$?" 0)"
-  passwd root || { log_err "passwd 未能修改 root 密码"; return 1; }
-  log_ok "root 系统密码已更新"
+  bash "$VH_DIR/vh-access.sh" passwords
 }
 
 configure_auth_mode() {
   if access_active || [[ -f $(access_profile_state) ]]; then
-    log_err "已按用户配置 SSH。请通过 [06] 选择用户再更改登录方式；管理员方案需先在 [25] 回滚迁移。"
+    log_err "已按用户配置 SSH。请通过 [08] 选择用户再更改登录方式；管理员方案需先在 [26] 回滚迁移。"
     return 1
   fi
   local mode=$1 current newga="" need_keys=0 need_password=0 need_totp=0 need_include=0
@@ -240,7 +237,7 @@ configure_auth_mode() {
   if [[ $current == "$mode" ]]; then log_ok "当前已是 $(auth_mode_label "$mode")"; return 0; fi
   if ((need_keys)); then
     load_keys
-    [[ -n ${KEY_FP[*]} ]] || { log_err "root 没有授权 SSH 密钥，请先用 [04] 添加"; return 1; }
+    [[ -n ${KEY_FP[*]} ]] || { log_err "root 没有授权 SSH 密钥，请先用 [05] 添加"; return 1; }
   fi
   if ((need_password)); then
     local password_status
@@ -308,10 +305,11 @@ auth_mode_menu() {
 }
 
 tfa_rebind() {
+  VH_ASSUME_YES=0 confirm_yes '重新绑定 root SSH TOTP？旧验证码和应急码失效；回滚需保留旧验证器' || return "$(_ssh_input_status "$?" 0)"
   ga_install || return "$?"
-  local newga guarded=0
+  local newga guarded=0 deadline
   newga=$(ga_bind_new) || return "$?"
-  change_begin "重新绑定 root 动态口令"
+  change_begin "重新绑定 root 动态口令" || { rm -f -- "$newga"; return 1; }
   if ! change_track "$GA_FILE"; then
     rm -f -- "$newga"
     log_err "无法备份动态口令，绑定未更改"
@@ -319,10 +317,16 @@ tfa_rebind() {
     return 1
   fi
   if tfa_enabled; then
+    deadline=$((SECONDS + GUARD_SECONDS))
     guard_start || { rm -f -- "$newga"; return 1; }
     guarded=1
   fi
-  if ! mv -f -- "$newga" "$GA_FILE"; then
+  if ! (
+    exec 7>"$CHG_DIR/.lock" && flock -w 5 7 || exit 1
+    [[ $(cat "$CHG_DIR/status") == pending ]] || exit 1
+    ((guarded == 0 || SECONDS < deadline)) || exit 1
+    mv -f -- "$newga" "$GA_FILE"
+  ); then
     rm -f -- "$newga"
     log_err "无法保存新的动态口令，正在回滚"
     guard_abort
@@ -340,6 +344,7 @@ tfa_rebind() {
 
 tfa_codes() {
   [[ -f $GA_FILE ]] || { log_warn "root 尚未绑定动态口令"; return 0; }
+  VH_ASSUME_YES=0 confirm_yes '应急码属于敏感凭据，确认显示？' || return "$(_ssh_input_status "$?" 0)"
   local codes
   codes=$(grep -E '^[0-9]{8}$' "$GA_FILE" || true)
   if [[ -z $codes ]]; then
@@ -351,9 +356,9 @@ tfa_codes() {
 }
 
 tfa_qr() {
-  [[ -f $GA_FILE ]] || { log_warn "root 尚未绑定动态口令，请先用 [06] 启用 2FA"; return 0; }
+  [[ -f $GA_FILE ]] || { log_warn "root 尚未绑定动态口令，请先用 [08] 配置 SSH TOTP"; return 0; }
   log_warn "二维码和密钥就等于你的动态口令。请确认周围没人看屏幕，终端也没有在录屏或记录会话日志"
-  confirm_yes "显示 root 的动态口令二维码？" || return "$(_ssh_input_status "$?" 0)"
+  VH_ASSUME_YES=0 confirm_yes "显示 root 的动态口令二维码？" || return "$(_ssh_input_status "$?" 0)"
   echo
   ga_show_qr "$GA_FILE"
   echo
@@ -364,16 +369,12 @@ tfa_qr() {
 tfa_disable() {
   tfa_enabled || tfa_pam_on || tfa_pam_nullok || { log_info "2FA 未启用"; return 0; }
   echo "关闭 2FA 后将改为仅 SSH 密钥登录。动态口令绑定文件会保留，以后可再次启用。"
-  confirm_yes "关闭 2FA 并切换到密钥登录？" || return "$(_ssh_input_status "$?" 0)"
+  VH_ASSUME_YES=0 confirm_yes "关闭 2FA 并切换到密钥登录？" || return "$(_ssh_input_status "$?" 0)"
   configure_auth_mode key
 }
 
 tfa_manage() {
-  if access_active || [[ -f $(access_profile_state) ]]; then
-    bash "$VH_DIR/vh-access.sh" 2fa-menu
-    return
-  fi
-  tfa_legacy_manage
+  bash "$VH_DIR/vh-access.sh" 2fa-menu
 }
 
 tfa_legacy_manage() {
@@ -385,9 +386,9 @@ tfa_legacy_menu_step() {
   if tfa_enabled; then
     log_ok "2FA 已启用：$(auth_mode_label "$(ssh_auth_mode)")"
   elif tfa_pam_nullok; then
-    log_warn "PAM 带 nullok：未绑定动态口令也能登录，不算真正启用；请在 [06] 重新选择登录方式"
+    log_warn "PAM 带 nullok：未绑定动态口令也能登录，不算真正启用；请在 [08] 重新选择登录方式"
   else
-    log_info "2FA 未启用（[06] 可选择登录方式）"
+    log_info "2FA 未启用（[08] 可选择登录方式）"
   fi
   echo
   echo "  [1] 显示绑定二维码（在新手机 / 第二个验证器上添加同一账号）"

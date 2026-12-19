@@ -6,6 +6,7 @@ show_status() {
   local SSH_READ_SNAPSHOT=0
   local -A SSH_READ_DATA=()
   ssh_status_snapshot
+  access_status_summary
   local eff root_eff prl user single_user
   single_user=$(access_single_user 2>/dev/null) || single_user=''
   user=$(access_user) || user=${single_user:-root}
@@ -36,14 +37,14 @@ show_status() {
   else
     printf '  %-22s %s\n' "2FA" "未启用"
   fi
-  if [[ -n $single_user ]]; then
+  if [[ -n $single_user ]] && ! access_active; then
     printf '  %-22s %s\n' "唯一 SSH 入口" "$single_user（密钥 + 账户密码 + TOTP）"
     printf '  %-22s %s\n' "提权方式" 'su - root 或 su - 管理员，验证目标账户密码'
     printf '  %-22s %s\n' "sudo" '此方案不授予 sudo；当前授权须以系统实际策略为准'
   elif [[ $user != root ]]; then
-    printf '  %-22s %s\n' "普通管理员" "$user（密钥 + 账户密码 + TOTP）"
+    printf '  %-22s %s\n' "普通管理员" "$user（$(auth_mode_label "$(access_admin_ssh_mode)")）"
     printf '  %-22s %s\n' "动态口令绑定" "$([[ -f $ACCESS_SECRETS_DIR/$user/totp ]] && echo 已绑定 || echo 缺失)"
-    printf '  %-22s %s\n' "sudo" "每次新调用验证密码 + TOTP，无认证缓存（配置需保持未被手动修改）"
+    printf '  %-22s %s\n' "sudo（记录模式）" "$(access_sudo_mode_label "$(access_admin_sudo_mode)")；实效核对见前述摘要"
   else
     local root_mode root_totp=$GA_FILE root_key_file=$ROOT_KEYS
     if root_mode=$(access_profile_get root 2>/dev/null); then
@@ -66,10 +67,10 @@ show_status() {
   [[ -f $SSHD_DROPIN ]] && printf '  %-22s %s\n' "vhm 配置文件" "$SSHD_DROPIN"
   if [[ -f $(access_profile_state) ]]; then
     echo
-    echo '独立用户登录方式（[06] 修改）：'
+    echo '独立用户登录方式（[08] 修改）：'
     local profile_user profile_mode
     while IFS=$'\t' read -r profile_user profile_mode; do
-      [[ -n $profile_user ]] && printf '  %s：%s\n' "$profile_user" "$(auth_mode_label "$profile_mode")"
+      [[ -n $profile_user ]] && access_status_user "$profile_user"
     done < <(access_profile_list)
   fi
   echo
@@ -106,7 +107,7 @@ show_logins() {
     grep -Eo '([0-9]{1,3}\.){3}[0-9]{1,3}|[0-9a-f]*:[0-9a-f:]+:[0-9a-f]+' | sort | uniq -c | sort -rn |
     awk 'NR <= 15 { printf "  %6d 次  %s\n", $1, $2 }' || true
   echo
-  echo "提示：经常成功登录的固定 IP 可以加入 Fail2Ban 白名单（[16]）。"
+  echo "提示：经常成功登录的固定 IP 可以加入 Fail2Ban 白名单（[17]）。"
 }
 
 valid_login_days() { [[ $1 =~ ^[0-9]{1,3}$ ]] && ((10#$1 >= 1 && 10#$1 <= 365)); }

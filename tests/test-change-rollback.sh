@@ -122,5 +122,41 @@ change_status applied
 change_rollback "$old_firewall_id" >/dev/null || { echo 'FAIL 错误拦截了无关文件的手动回滚'; fail=1; }
 [[ $(<"$T/firewall.conf") == original ]] || { echo 'FAIL 无关文件未恢复'; fail=1; }
 
+change_begin '切换经典 sudo' sudo-alternative >/dev/null
+switch_id=$CHG_ID
+printf '/usr/lib/cargo/bin/sudo\n' >"$CHG_DIR/sudo-alternative.prev"
+change_status applied
+change_begin '依赖经典 sudo 的授权' >/dev/null
+dependency_id=$CHG_ID
+change_track "$grant"
+printf 'alice ALL=(ALL:ALL) PASSWD: ALL\n' >"$grant"
+change_status applied
+access_sudo_alternative_restore() { printf '%s\n' "$1" >"$T/alternative-restored"; [[ ${restore_failure:-0} == 0 ]]; }
+change_rollback "$switch_id" >"$T/overlap-output" 2>&1 && { echo 'FAIL alternative dependency allowed reverse order'; fail=1; }
+[[ ! -e $T/alternative-restored ]] && grep -Fq "$dependency_id" "$T/overlap-output" || { echo 'FAIL alternative dependency not explained'; fail=1; }
+change_rollback "$dependency_id" >/dev/null || fail=1
+for metadata_failure in missing-status unknown-status missing-files malformed-files; do
+  case $metadata_failure in
+    missing-status) rm -f -- "$VH_CHANGES/$dependency_id/status" ;;
+    unknown-status) printf 'unknown\n' >"$VH_CHANGES/$dependency_id/status" ;;
+    missing-files) printf 'applied\n' >"$VH_CHANGES/$dependency_id/status"; mv "$VH_CHANGES/$dependency_id/files.tsv" "$T/dependency-files" ;;
+    malformed-files) printf 'invalid\n' >"$VH_CHANGES/$dependency_id/files.tsv" ;;
+  esac
+  change_rollback "$switch_id" >"$T/overlap-output" 2>&1 && { echo "FAIL $metadata_failure allowed sudo switch rollback"; fail=1; }
+  [[ ! -e $T/alternative-restored ]] && grep -Fq "$dependency_id" "$T/overlap-output" || { echo "FAIL $metadata_failure missing fail-closed dependency"; fail=1; }
+done
+mv "$T/dependency-files" "$VH_CHANGES/$dependency_id/files.tsv"
+printf 'rolled_back\n' >"$VH_CHANGES/$dependency_id/status"
+restore_failure=1
+change_rollback "$switch_id" >/dev/null 2>&1 && { echo 'FAIL alternative restore failure hidden'; fail=1; }
+[[ $(cat "$VH_CHANGES/$switch_id/status") == rollback_failed ]] || fail=1
+restore_failure=0
+change_rollback "$switch_id" >/dev/null || fail=1
+[[ $(cat "$VH_CHANGES/$switch_id/status") == rolled_back ]] || fail=1
+change_begin '密码不可回滚' >/dev/null
+printf 'native passwd\n' >"$CHG_DIR/irreversible"
+change_status applied
+change_rollback "$CHG_ID" >/dev/null 2>&1 && { echo 'FAIL password record rollback allowed'; fail=1; }
+
 ((fail == 0)) && echo "PASS change-rollback"
 exit $fail

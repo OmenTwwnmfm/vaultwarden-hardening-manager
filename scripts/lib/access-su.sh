@@ -176,11 +176,11 @@ access_su_cutover() (
 access_su_setup() (
   local user=$1 target=${2:-} temp_dir keytmp='' newga='' path original_root root_now setting before after ACCESS_DEADLINE
   if access_active || access_single_user >/dev/null 2>&1; then
-    log_err '已有活动的普通管理员或唯一 SSH 用户方案，请先在 [25] 回滚原迁移。'
+    log_err '已有活动的普通管理员或唯一 SSH 用户方案，请先在 [26] 回滚原迁移。'
     return 1
   fi
   access_set_user "$user" && access_su_unprivileged "$user" || return 1
-  access_has_password "$user" || { log_err "$user 尚无可用账户密码，请先通过 [5] 设置密码"; return 1; }
+  access_has_password "$user" || { log_err "$user 尚无可用账户密码，请先通过 [04] 设置密码"; return 1; }
   title '普通用户 SSH 三因素登录；通过 su 切换管理员'
   if [[ -z $target ]]; then
     while :; do
@@ -239,11 +239,11 @@ access_su_setup() (
     after=$(awk -v key="$setting" '$1 == key { $1=""; sub(/^ /, ""); print }' <<<"$root_now")
     [[ $before == "$after" ]] || { log_err '第一阶段改变了 root 的 SSH 入口，正在回滚'; guard_abort; return 1; }
   done
-  if ssh_reload && access_wait_verify login su && access_su_cutover "$target" "$ACCESS_DEADLINE" && access_wait_verify final su; then :; else
+  if ssh_reload && access_wait_verify login su && access_admin_confirm_cutover && access_su_cutover "$target" "$ACCESS_DEADLINE" && access_wait_verify final su; then :; else
     local rc=$?
     guard_abort
     return "$rc"
   fi
   guard_confirm || return 1
-  log_ok "仅 $user 可通过 SSH 三因素登录；该用户无 sudo；可使用目标密码 su - $target。恢复入口请在 [25] 回滚。"
+  log_ok "仅 $user 可通过 SSH 三因素登录；该用户无 sudo；可使用目标密码 su - $target。恢复入口请在 [26] 回滚。"
 )

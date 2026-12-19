@@ -413,10 +413,10 @@ vw_apply() {
   fi
   if vw_restart_check; then
     change_status applied
-    log_ok "$desc：已生效（变更 $CHG_ID，可在 [25] 回滚）"
+    log_ok "$desc：已生效（变更 $CHG_ID，可在 [26] 回滚）"
   else
     log_err "$desc 失败，正在恢复原配置……"
-    change_rollback "$CHG_ID" || log_err "未能恢复原配置，请核对上述错误并在 [25] 重试"
+    change_rollback "$CHG_ID" || log_err "未能恢复原配置，请核对上述错误并在 [26] 重试"
     rc=1
   fi
   return $rc
@@ -731,6 +731,6 @@ vw_permissions_apply() {
   vw_permissions_change apply "$1" "$runtime"
 }
 
-vw_permissions_restore() { # [25] 可在容器停止期间恢复权限
+vw_permissions_restore() { # [26] 可在容器停止期间恢复权限
   vw_permissions_change "${2:-restore}" "$1"
 }

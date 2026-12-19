@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# [25] keeps invalid selection input in its current prompt and still honors confirmation.
+# [26] keeps invalid selection input in its current prompt and still honors confirmation.
 set -euo pipefail
 cd "$(dirname "$0")/.." || exit 1
 T=$(mktemp -d)

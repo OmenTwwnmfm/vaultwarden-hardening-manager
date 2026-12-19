@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 断言源码更新：只认官方 origin；只在 main、工作区干净、可快进时报告新版本；检查本身不改源码；
-# 启动和 [27] 都必须预览后收到 yes 才快进；签名检查和 AUTO_UPDATE 取值容错
+# 启动和 [28] 都必须预览后收到 yes 才快进；签名检查和 AUTO_UPDATE 取值容错
 set -Euo pipefail
 cd "$(dirname "$0")/.." || exit 1
 T=$(mktemp -d)
@@ -152,14 +152,14 @@ check_unchanged() {
   fi
 }
 
-# off 必须连 fetch 都不做，但从 [27] 仍然可以检查并取消。
+# off 必须连 fetch 都不做，但从 [28] 仍然可以检查并取消。
 printf 'AUTO_UPDATE="off"\nUPDATE_REQUIRE_SIGNED="0"\n' >"$VH_CONF"
 output=$(auto_update_source </dev/null 2>&1)
 [[ -z $output && $(git -C "$T/M" rev-parse origin/main) == "$installed" ]] || { echo "FAIL off 启动时检查了更新"; fail=1; }
 check_unchanged 'off 启动'
 output=$(run_manager_action update_source <<<no 2>&1)
-check_preview "$output" '[27]'
-check_unchanged '[27] 输入 no'
+check_preview "$output" '[28]'
+check_unchanged '[28] 输入 no'
 
 # 显式拒绝和 EOF 都不能被通用确认快捷方式绕过。
 for mode in apply default; do

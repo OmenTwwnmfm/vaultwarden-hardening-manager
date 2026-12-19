@@ -61,7 +61,7 @@ show_status() {
   fi
   if [[ $(fw_type) == 1panel-iptables ]]; then
     echo
-    echo "  1Panel 防火墙端口规则（只读，修改可在 1Panel →「主机」→「防火墙」或 vhm [15]）："
+    echo "  1Panel 防火墙端口规则（只读，修改可在 1Panel →「主机」→「防火墙」或 vhm [16]）："
     printf '  %-22s %-6s %-5s %-14s %s\n' 链 动作 协议 端口 来源
     panel_fw_rules || echo "  （读取失败）"
   fi
@@ -104,7 +104,7 @@ change_port() {
     return 1
   fi
   change_status applied
-  log_ok "面板端口已改为 $new（变更 $CHG_ID，可在 [25] 回滚）"
+  log_ok "面板端口已改为 $new（变更 $CHG_ID，可在 [26] 回滚）"
   echo "确认能用新地址登录后，可在 1Panel 防火墙中删除旧端口 $cur 的放行规则。"
 }
 
@@ -166,7 +166,7 @@ change_listen() {
     return 1
   fi
   change_status applied
-  log_ok "已切换为 $want（变更 $CHG_ID，可在 [25] 回滚）"
+  log_ok "已切换为 $want（变更 $CHG_ID，可在 [26] 回滚）"
 }
 
 service_menu() {

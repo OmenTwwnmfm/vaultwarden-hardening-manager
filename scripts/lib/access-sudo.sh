@@ -18,7 +18,9 @@ _access_sudo_owner_uid() { printf '0\n'; }
 
 _access_sudo_modules() {
   local name path found
-  for name in pam_unix pam_succeed_if pam_google_authenticator; do
+  local modules=(pam_unix pam_succeed_if)
+  [[ ${1:-user_totp} == user_password ]] || modules+=(pam_google_authenticator)
+  for name in "${modules[@]}"; do
     found=0
     for path in /lib/security/"$name.so" /usr/lib/security/"$name.so" /lib/*/security/"$name.so" /usr/lib/*/security/"$name.so"; do
       if [[ -f $path ]]; then found=1; break; fi
@@ -49,10 +51,18 @@ _access_sudo_identity() { # 输出 yes/no：该本地普通用户是否属于 su
   if [[ " $groups " == *" sudo "* ]]; then printf 'yes\n'; else printf 'no\n'; fi
 }
 
+_access_sudo_root_identity() {
+  local entry
+  entry=$(awk -F: '$1 == "root" && $3 == 0 { print; count++ } END { if (count != 1) exit 1 }' "$ACCESS_PASSWD_FILE") || return 1
+  [[ $entry == "$(getent passwd root)" && $entry == "$(getent passwd 0)" ]] || return 1
+  awk -F: '$3 == 0 { count++ } END { exit count != 1 }' "$ACCESS_PASSWD_FILE" || return 1
+  [[ $(LC_ALL=C passwd -S root | awk '{print $1, $2}') == 'root P' ]]
+}
+
 _access_sudo_policy() { # 操作 用户 sudo组成员 yes/no [集中保存的 TOTP 文件]
   python3 - "$1" "$2" "$3" "${4:-}" "$(_access_sudo_owner_uid)" \
     "$PAM_SUDO" "$PAM_SUDO_I" "$PAM_ACCESS_SUDO" "$PAM_COMMON_AUTH" \
-    "$SUDOERS_MAIN" "$SUDOERS_DIR" "$SUDOERS_ACCESS" "$NSSWITCH_CONF" "$SUDO_CONF" <<'PY'
+    "$SUDOERS_MAIN" "$SUDOERS_DIR" "$SUDOERS_ACCESS" "$NSSWITCH_CONF" "$SUDO_CONF" "${5:-user_totp}" <<'PY'
 import os
 import re
 import shlex
@@ -62,7 +72,7 @@ import tempfile
 from pathlib import Path
 
 (mode, user, sudo_member, secret, owner, pam_sudo, pam_sudo_i, pam_helper,
- common_auth, sudoers_main, sudoers_dir, sudoers_managed, nsswitch, sudo_conf) = sys.argv[1:]
+ common_auth, sudoers_main, sudoers_dir, sudoers_managed, nsswitch, sudo_conf, sudo_mode) = sys.argv[1:]
 owner = int(owner)
 header = '# Managed by vaultwarden-hardening-manager; do not edit.\n'
 grant = mode in ('grant-check', 'grant-verify')
@@ -118,16 +128,27 @@ def active_lines(content):
             yield stripped
 
 def helper_content(secret_file):
-    # pam_succeed_if 的 setcred 返回 PAM_IGNORE；没有认证缓存时仍应正常设置凭据。
-    return (header + '# user: ' + managed_user + '\n'
+    if sudo_mode == 'user_password':
+        return header + '# user: ' + managed_user + '\n# sudo-mode: user_password\nauth substack common-auth\n'
+    if sudo_mode == 'root_totp':
+        return (header + '# user: ' + managed_user + '\n# sudo-mode: root_totp\n'
+                'auth requisite pam_succeed_if.so user = root\n'
+                'auth substack common-auth\n'
+                'auth required pam_google_authenticator.so user=root secret=' + secret_file + '\n'
+                'account include sudo\nsession include sudo\n')
+    return (header + '# user: ' + managed_user + '\n' +
             'auth substack common-auth\n'
             'auth [success=1 auth_err=ignore ignore=ignore default=die] pam_succeed_if.so user != ' + managed_user + '\n'
             'auth required pam_google_authenticator.so user=root secret=' + secret_file + '\n')
 
 def managed_content():
-    return (header + '# user: ' + managed_user + '\n'
-            'Defaults:' + managed_user + ' authenticate, !rootpw, !targetpw, !runaspw, timestamp_timeout=0\n'
-            'Defaults:' + managed_user + ' pam_service="sudo", pam_login_service="sudo-i", listpw=always, verifypw=always\n')
+    marker = '# sudo-mode: ' + sudo_mode + '\n' if sudo_mode != 'user_totp' else ''
+    rootpw = 'rootpw' if sudo_mode == 'root_totp' else '!rootpw'
+    service = Path(pam_helper).name if sudo_mode == 'root_totp' else 'sudo'
+    login_service = service if sudo_mode == 'root_totp' else 'sudo-i'
+    return (header + '# user: ' + managed_user + '\n' + marker +
+            'Defaults:' + managed_user + ' authenticate, ' + rootpw + ', !targetpw, !runaspw, timestamp_timeout=0\n'
+            'Defaults:' + managed_user + ' pam_service="' + service + '", pam_login_service="' + login_service + '", listpw=always, verifypw=always\n')
 
 def grant_file():
     return Path(sudoers_dir) / ('90-vhm-admin-' + user)
@@ -146,12 +167,13 @@ def render_service(value, login=False):
     if not path.exists():
         if grant:
             refuse('无法确认 sudo-i 的密码认证，请先核对 PAM 策略')
-        return (header + 'auth substack ' + helper_name + '\n'
+        entry = 'auth include sudo' if sudo_mode == 'root_totp' else 'auth substack ' + helper_name
+        return (header + entry + '\n'
                 'account include sudo\n' + 'session include sudo\n')
     result = []
     auth_count = 0
     for original in text(path).splitlines():
-        if grant and original.rstrip().endswith('\\'):
+        if original.rstrip().endswith('\\'):
             refuse('不支持含续行的 sudo PAM 策略')
         line = original.split('#', 1)[0].strip()
         if not line:
@@ -167,7 +189,7 @@ def render_service(value, login=False):
             elif parts[1] in ('common-account', 'common-password', 'common-session', 'common-session-noninteractive'):
                 # 限定类型，避免 @include 的非认证文件意外引入另一条 auth 路径。
                 category = parts[1].split('-')[1]
-                if grant:
+                if grant or sudo_mode == 'root_totp':
                     included = text(checked(path.parent / parts[1]))
                     if any(not re.match(r'^-?' + category + r'\s', line) or '\\' in line
                            for line in active_lines(included)):
@@ -189,7 +211,7 @@ def render_service(value, login=False):
             refuse('无法识别的 sudo PAM 配置：' + value)
     if auth_count != 1:
         refuse('sudo PAM 必须只有一条标准密码认证入口：' + value)
-    return '\n'.join(result) + '\n'
+    return text(path) if sudo_mode == 'root_totp' else '\n'.join(result) + '\n'
 
 def uncomment(line):
     quoted = False
@@ -350,7 +372,7 @@ def check_policy_sources():
             refuse('sudo.conf 有自定义插件、插件目录或其他设置，需先人工审核')
 
 def check_existing_helper():
-    global managed_user
+    global managed_user, sudo_mode
     helper = checked(pam_helper, missing=True)
     if not re.fullmatch(r'[A-Za-z0-9_-]+', helper.name) or helper.name in ('sudo', 'sudo-i', 'common-auth'):
         refuse('托管 PAM 文件名称不受支持')
@@ -367,12 +389,17 @@ def check_existing_helper():
             if not match or match[1] == 'root':
                 refuse('无法确认现有密码 + TOTP 配置归属')
             managed_user = match[1]
+            stored_mode = re.search(r'^# sudo-mode: (root_totp|user_password)$', text(defaults), re.M)
+            sudo_mode = stored_mode[1] if stored_mode else 'user_totp'
     if helper.exists():
         content = text(helper)
         match = re.search(r'^auth required pam_google_authenticator\.so user=root secret=(/[^\n]+)$', content, re.M)
-        if not match or content != helper_content(match[1]):
+        if content != helper_content(match[1] if match else ''):
             refuse('托管 sudo PAM 文件属于其他用户或已被修改；请先人工审核/回滚')
-        safe_path(match[1])
+        if sudo_mode != 'user_password':
+            if not match:
+                refuse('缺少受管 sudo TOTP 路径')
+            safe_path(match[1])
 
 def check_secret():
     path = checked(secret, private=True)
@@ -398,6 +425,8 @@ def atomic_write(value, content, permissions):
             os.unlink(tmp)
 
 try:
+    if sudo_mode not in ('root_totp', 'user_totp', 'user_password'):
+        refuse('sudo 验证模式无效')
     if mode not in ('check', 'apply', 'verify', 'grant-check', 'grant-verify'):
         refuse('内部 sudo 操作无效')
     check_policy_sources()
@@ -409,7 +438,7 @@ try:
     if grant and Path(pam_helper).exists() and (text(Path(pam_sudo)) != sudo_content or
             text(Path(pam_sudo_i)) != login_content):
         refuse('现有密码 + TOTP 认证入口已被修改，请先人工审核')
-    if mode in ('apply', 'verify'):
+    if mode in ('apply', 'verify') and sudo_mode != 'user_password':
         check_secret()
     if mode == 'verify':
         if (not Path(pam_helper).exists() or text(Path(pam_helper)) != helper_content(secret) or
@@ -451,9 +480,13 @@ _access_sudo_context() { # 核对系统 sudo 与账户，输出该账号是否�
   member=$(_access_sudo_identity "$user") || return 1
   version=$(LC_ALL=C sudo -V) || { log_err "无法读取 sudo 编译配置"; return 1; }
   if grep -Eq '^sudo-rs([[:space:]]|$)' <<<"$version"; then
-    log_err "检测到 sudo-rs。vhm 无法通过 sudo -V 核对它的 PAM 认证方式和 sudoers 路径，未修改 sudo 或 PAM 配置。" \
-      "请保留 root SSH，确认系统使用本项目验证过的经典 sudo（sudo.ws）和标准 PAM 后重试。"
-    return 1
+    if [[ ${2:-readonly} == offer ]]; then
+      access_sudo_ensure_classic || return 1
+      version=$(LC_ALL=C sudo -V) || return 1
+    else
+      log_err '检测到 sudo-rs；apply/verify 不切换系统 sudo。请保留 root SSH，在 [08] 管理员方案的授权/预检步骤确认切换后重试。'
+      return 1
+    fi
   fi
   grep -Eq "^Authentication methods:[[:space:]]*'pam'[[:space:]]*$" <<<"$version" || {
     log_err "无法从 sudo -V 确认使用标准 PAM 认证（需要 Authentication methods: 'pam'），未修改 sudo 或 PAM 配置。请保留 root SSH 并核对 sudo 安装。"
@@ -468,10 +501,14 @@ _access_sudo_context() { # 核对系统 sudo 与账户，输出该账号是否�
 }
 
 access_sudo_preflight() { # 在 change_begin 前调用，不写配置
-  local user=$1 member
-  member=$(_access_sudo_context "$user") || return 1
-  _access_sudo_modules || return 1
-  _access_sudo_policy check "$user" "$member"
+  local user=$1 member mode=${2:-user_totp}
+  member=$(_access_sudo_context "$user" "${3:-offer}") || return 1
+  if [[ $mode == root_totp ]]; then
+    _access_sudo_root_identity || { log_err 'root 必须是本地/NSS 一致的唯一 UID 0 且密码未锁定；请在 [04] 设置密码或人工核对身份，此模式不能锁 root'; return 1; }
+  fi
+  _access_sudo_modules "$mode" || return 1
+  _access_sudo_policy check "$user" "$member" '' "$mode" || return 1
+  [[ $mode != root_totp ]] || access_su_restrict check
 }
 
 access_sudo_track() { # change_begin 后、guard_start 前调用；common-auth 与原授权规则不会改写
@@ -479,31 +516,36 @@ access_sudo_track() { # change_begin 后、guard_start 前调用；common-auth �
   for path in "$PAM_SUDO" "$PAM_SUDO_I" "$PAM_ACCESS_SUDO" "$SUDOERS_ACCESS"; do
     change_track "$path" || return 1
   done
+  if [[ ${1:-user_totp} == root_totp ]]; then
+    change_track "${PAM_SU:-/etc/pam.d/su}" && change_track "${PAM_SU_L:-/etc/pam.d/su-l}"
+  fi
 }
 
 access_sudo_apply() { # 必须在变更记录和自动回滚保护启用后调用
-  local user=$1 secret=$2 member
-  access_sudo_preflight "$user" || return 1
+  local user=$1 secret=$2 member mode=${3:-user_totp}
+  access_sudo_preflight "$user" "$mode" readonly || return 1
   member=$(_access_sudo_identity "$user") || return 1
-  _access_sudo_policy apply "$user" "$member" "$secret" || return 1
+  _access_sudo_policy apply "$user" "$member" "$secret" "$mode" || return 1
+  [[ $mode != root_totp ]] || access_su_restrict apply || return 1
   visudo -c -f "$SUDOERS_MAIN" >/dev/null || { log_err "修改后完整 sudoers 检查失败，请立即回滚"; return 1; }
 }
 
 access_sudo_verify() { # 只读核对实际受管文件、完整策略与集中秘密的所有权/权限
-  local user=$1 secret=$2 member
-  access_sudo_preflight "$user" || return 1
+  local user=$1 secret=$2 member mode=${3:-user_totp}
+  access_sudo_preflight "$user" "$mode" readonly || return 1
   member=$(_access_sudo_identity "$user") || return 1
-  _access_sudo_policy verify "$user" "$member" "$secret"
+  _access_sudo_policy verify "$user" "$member" "$secret" "$mode" || return 1
+  [[ $mode != root_totp ]] || access_su_restrict verify
 }
 
 access_grant_sudo() ( # 已在 with_lock 中；只写此次用户的独立授权文件
-  local user=$1 member target candidate phase status
+  local user=$1 member target candidate phase status context=offer
   if [[ $(access_single_user 2>/dev/null) == "$user" ]]; then
-    log_err '此用户是无 sudo 的唯一 SSH 入口；请先在 [25] 回滚该方案，再授予管理员权限。'
+    log_err '此用户是无 sudo 的唯一 SSH 入口；请先在 [26] 回滚该方案，再授予管理员权限。'
     return 1
   fi
   for phase in confirm apply; do
-    member=$(_access_sudo_context "$user") || return 1
+    member=$(_access_sudo_context "$user" "$context") || return 1
     status=0
     access_sudo_list_rules "$user" || status=$?
     case $status in
@@ -514,6 +556,7 @@ access_grant_sudo() ( # 已在 with_lock 中；只写此次用户的独立授权
     _access_sudo_policy grant-check "$user" "$member" || return 1
     if [[ $phase == confirm ]]; then
       VH_ASSUME_YES=0 confirm_yes "授予 $user 完整 sudo 权限？该用户可用自己的账户密码以 root 身份执行任意命令，相当于获得系统管理权。" || return "$(input_exit_status "$?" 0)"
+      context='readonly'
     fi
   done
 
@@ -527,15 +570,15 @@ access_grant_sudo() ( # 已在 with_lock 中；只写此次用户的独立授权
   fi
   change_begin "显式授予 $user 完整 sudo 权限" || return 1
   if [[ -e $target || -L $target ]] || ! change_track "$target" || ! ln -T -- "$candidate" "$target"; then
-    change_status rolled_back || log_err '无法记录未应用的授权变更，请在 [25] 检查'
+    change_status rolled_back || log_err '无法记录未应用的授权变更，请在 [26] 检查'
     log_err '无法安全安装独立 sudoers 文件，未授予权限'
     return 1
   fi
   if ! { visudo -c -f "$SUDOERS_MAIN" >/dev/null && _access_sudo_policy grant-verify "$user" "$member" &&
     LC_ALL=C sudo -n -l -U "$user" -u root -- /usr/bin/id >/dev/null 2>&1 && change_status applied; }; then
     log_err '无法确认授权已正确生效，正在回滚'
-    change_rollback "$CHG_ID" || log_err "无法自动回滚，请在 [25] 核对变更 $CHG_ID"
+    change_rollback "$CHG_ID" || log_err "无法自动回滚，请在 [26] 核对变更 $CHG_ID"
     return 1
   fi
-  log_ok "已授予 $user 完整 sudo 权限；变更 $CHG_ID 可在 [25] 回滚。"
+  log_ok "已授予 $user 完整 sudo 权限；变更 $CHG_ID 可在 [26] 回滚。"
 )

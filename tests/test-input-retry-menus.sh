@@ -8,6 +8,7 @@ chmod 700 "$T"
 export VH_STATE="$T/state" VH_LOG=/dev/null
 # shellcheck source=scripts/vh-ssh.sh
 source scripts/vh-ssh.sh
+unset SSH_CONNECTION
 
 fail() { echo "FAIL $*" >&2; exit 1; }
 
@@ -16,6 +17,7 @@ fail() { echo "FAIL $*" >&2; exit 1; }
 ROOT_KEYS="$T/authorized_keys"
 load_keys() { KEY_FP=(SHA256:first SHA256:second); KEY_DESC=(first second); KEY_LINE=(1 2); }
 session_fp() { :; }
+ssh_login_user() { return 1; }
 confirm_yes() { printf '%s\n' "$1" >"$T/key-confirm"; return 1; }
 del_key <<'EOF' >/dev/null 2>&1 || true
 bad
@@ -29,6 +31,7 @@ effective_ports() { printf '22\n'; }
 sshd_eff_err() { echo test; }
 ss() { [[ $* == *':2222'* ]] && echo busy; return 0; }
 wait_port_allowed() { printf '%s\n' "$1" >"$T/ssh-port"; return 0; }
+fw_type() { printf 'firewalld\n'; }
 socket_needs_port_sync() { return 1; }
 confirm_yes() { printf '%s\n' "$1" >"$T/ssh-confirm"; return 1; }
 change_port <<'EOF' >/dev/null 2>&1 || true

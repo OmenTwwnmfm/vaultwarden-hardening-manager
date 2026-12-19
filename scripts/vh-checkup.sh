@@ -78,7 +78,7 @@ check_ports() {
   else
     chk ok "对所有 IP 开放的端口" "无"
   fi
-  ((${#unknown[@]})) && chk warn "放行范围无法判断" "${unknown[*]}" "请核对 [15] 的规则和服务商安全组"
+  ((${#unknown[@]})) && chk warn "放行范围无法判断" "${unknown[*]}" "请核对 [16] 的规则和服务商安全组"
   ((${#limited[@]})) && chk ok "只对指定 IP 放行" "${limited[*]}"
   ((${#blocked[@]})) && chk ok "监听但被防火墙拦截" "${blocked[*]}"
   return 0
@@ -166,13 +166,13 @@ check_ssh() {
   if [[ -z $eff ]]; then
     chk warn "SSH 配置" "无法读取 sshd -T" "检查 sshd 配置：sshd -t"
   else
-    [[ -n $(sshd_eff) ]] || chk warn "SSH 配置" "sshd -T 失败，以下根据配置文件推算" "运行 [26] 诊断查看原因"
+    [[ -n $(sshd_eff) ]] || chk warn "SSH 配置" "sshd -T 失败，以下根据配置文件推算" "运行 [27] 诊断查看原因"
     pa=$(awk '$1 == "passwordauthentication" { print $2 }' <<<"$eff")
     pk=$(awk '$1 == "pubkeyauthentication" { print $2 }' <<<"$eff")
     port=$(awk '$1 == "port" { print $2 }' <<<"$eff" | paste -sd' ')
-    if [[ $port == 22 ]]; then chk warn "SSH 端口" "22（默认端口，扫描最多）" "可在 [05] 修改"; else chk ok "SSH 端口" "$port"; fi
-    if [[ $pa == yes ]]; then chk bad "$user 的 SSH 密码认证" "已开启" "可在 [06] 选择密钥登录或增加动态口令"; else chk ok "$user 的 SSH 密码认证" "已关闭"; fi
-    if [[ $pk == yes ]]; then chk ok "$user 的 SSH 公钥认证" "已开启"; else chk warn "$user 的 SSH 公钥认证" "已关闭" "可在 [06] 选择密钥登录"; fi
+    if [[ $port == 22 ]]; then chk warn "SSH 端口" "22（默认端口，扫描最多）" "可在 [07] 修改"; else chk ok "SSH 端口" "$port"; fi
+    if [[ $pa == yes ]]; then chk bad "$user 的 SSH 密码认证" "已开启" "可在 [08] 选择密钥登录或增加动态口令"; else chk ok "$user 的 SSH 密码认证" "已关闭"; fi
+    if [[ $pk == yes ]]; then chk ok "$user 的 SSH 公钥认证" "已开启"; else chk warn "$user 的 SSH 公钥认证" "已关闭" "可在 [08] 选择密钥登录"; fi
     allow_users=$(awk '$1 == "allowusers" { $1=""; sub(/^ /, ""); print }' <<<"$eff" | paste -sd, -)
     allow_groups=$(awk '$1 == "allowgroups" { $1=""; sub(/^ /, ""); print }' <<<"$eff" | paste -sd, -)
     tcp_forwarding=$(awk '$1 == "allowtcpforwarding" { print $2 }' <<<"$eff")
@@ -181,11 +181,11 @@ check_ssh() {
     if tfa_enabled; then
       chk ok "$user 的 SSH 2FA" "已启用"
     elif tfa_pam_nullok; then
-      chk bad "$user 的 SSH 2FA" "PAM 带 nullok，未绑定动态口令也能登录" "在 [06] 重新选择登录方式"
+      chk bad "$user 的 SSH 2FA" "PAM 带 nullok，未绑定动态口令也能登录" "在 [08] 重新选择登录方式"
     elif tfa_pam_on; then
       chk bad "$user 的 SSH 2FA" "PAM 已配置但 sshd 未要求 keyboard-interactive" "检查 AuthenticationMethods"
     else
-      chk warn "$user 的 SSH 2FA" "未启用" "在 [06] 选择登录方式"
+      chk warn "$user 的 SSH 2FA" "未启用" "在 [08] 选择登录方式"
     fi
   fi
   prl=$(awk '$1 == "permitrootlogin" { print $2 }' <<<"$root_eff")
@@ -199,9 +199,9 @@ check_ssh() {
   elif [[ $prl == yes && $user == root && $root_pam == yes && $root_methods =~ ^(publickey,)?keyboard-interactive(:pam)?$ ]] && tfa_pam_on; then
     chk ok "root 直接登录" "允许（$prl），但必须通过动态口令"
   elif [[ $prl == yes && $root_pa == yes && ( $root_methods == any || " $root_methods " == *' password '* ) ]]; then
-    chk bad "root 直接登录" "允许 root 用密码登录" "在 [06] 改为密钥登录，或增加动态口令"
+    chk bad "root 直接登录" "允许 root 用密码登录" "在 [08] 改为密钥登录，或增加动态口令"
   else
-    chk warn "root 直接登录" "允许（$prl）" "可在 [06] 启用密钥 + 动态口令；长期建议改用普通 sudo 用户登录并设置 PermitRootLogin no，见使用手册「改用普通用户登录」"
+    chk warn "root 直接登录" "允许（$prl）" "可在 [08] 启用密钥 + 动态口令；长期建议改用普通 sudo 用户登录并设置 PermitRootLogin no，见使用手册「改用普通用户登录」"
   fi
   # 以下几项只在 sshd -T 可用时才有值；读不到就不显示
   mat=$(awk '$1 == "maxauthtries" { print $2 }' <<<"$eff")
@@ -234,11 +234,11 @@ check_f2b() {
   title "Fail2Ban"
   local status
   if ! command -v fail2ban-client >/dev/null 2>&1; then
-    chk warn "Fail2Ban" "未安装" "在 [16] 安装并配置 SSH 防护" fail2ban "安装并配置 Fail2Ban"
+    chk warn "Fail2Ban" "未安装" "在 [17] 安装并配置 SSH 防护" fail2ban "安装并配置 Fail2Ban"
   elif ! vh_systemctl is-active --quiet fail2ban; then
-    chk bad "Fail2Ban" "已安装但未运行" "在 [16] 检查并应用配置" fail2ban "配置并启动 Fail2Ban"
+    chk bad "Fail2Ban" "已安装但未运行" "在 [17] 检查并应用配置" fail2ban "配置并启动 Fail2Ban"
   elif ! status=$(vh_bounded 5 fail2ban-client status sshd 2>/dev/null); then
-    chk warn "Fail2Ban" "运行中，但没有 sshd 防护" "在 [16] 配置" fail2ban "配置 Fail2Ban SSH 防护"
+    chk warn "Fail2Ban" "运行中，但没有 sshd 防护" "在 [17] 配置" fail2ban "配置 Fail2Ban SSH 防护"
   else
     chk ok "Fail2Ban" "sshd 防护运行中，当前封禁 $(f2b_banned "$status") 个 IP"
   fi
@@ -255,7 +255,7 @@ check_system() {
   if apt_auto_upgrades && vh_systemctl is-enabled --quiet unattended-upgrades 2>/dev/null; then
     chk ok "自动安全更新" "已启用"
   else
-    chk warn "自动安全更新" "未启用" "在 [23] 启用"
+    chk warn "自动安全更新" "未启用" "在 [24] 启用"
   fi
   local bad=() p k want v checked=0
   local -A SYSCTL_VALUES=()
@@ -268,7 +268,7 @@ check_system() {
     [[ $v == "$want" ]] || bad+=("$k=$v")
   done
   if ((${#bad[@]})); then
-    chk warn "内核网络参数" "${bad[*]}" "在 [24] 加固" sysctl "应用建议的内核网络参数"
+    chk warn "内核网络参数" "${bad[*]}" "在 [25] 加固" sysctl "应用建议的内核网络参数"
   elif ((checked)); then
     chk ok "内核网络参数" "可读取的参数符合建议值"
   else
@@ -301,14 +301,14 @@ check_panel() {
   fi
   port=$(panel_port_of "$url")
   entrance=$(panel_entrance_of "$url")
-  if panel_active; then chk ok "面板服务" "运行中（$(panel_version || echo 版本未知)）"; else chk warn "面板服务" "未运行" "在 [13] 启动"; fi
+  if panel_active; then chk ok "面板服务" "运行中（$(panel_version || echo 版本未知)）"; else chk warn "面板服务" "未运行" "在 [14] 启动"; fi
   case $(port_scope "${port:-0}") in
     all) chk warn "面板端口" "$port 对所有 IP 放行" "在 1Panel 防火墙中只放行你的 IP，或在「面板设置」→「安全」设置授权 IP" ;;
     limited) chk ok "面板端口" "$port 只对指定 IP 放行" ;;
     none) chk ok "面板端口" "$port（防火墙中没有单独的放行规则）" ;;
     *) chk ok "面板端口" "${port:-?}" ;;
   esac
-  [[ $port == 10086 || $port == 8888 ]] && chk warn "面板端口" "$port 是常见默认端口" "在 [10] 修改"
+  [[ $port == 10086 || $port == 8888 ]] && chk warn "面板端口" "$port 是常见默认端口" "在 [11] 修改"
   if [[ -z $entrance ]]; then chk bad "安全入口" "未设置" "1Panel →「面板设置」→「安全」设置安全入口"; else chk ok "安全入口" "已设置"; fi
   if [[ $url == https://* ]]; then chk ok "面板 HTTPS" "已启用"; else chk warn "面板 HTTPS" "未启用，登录密码以明文传输" "1Panel →「面板设置」→「安全」启用面板 SSL"; fi
   echo "  两步验证（MFA）无法自动读取，请在 1Panel →「面板设置」→「安全」确认已开启。"
@@ -331,12 +331,12 @@ check_vw() {
   echo "  实例：$VW_CONTAINER（$VW_DATA_DIR）"
   local sig domain reason
   sig=$(vw_eff signups_allowed SIGNUPS_ALLOWED true)
-  if [[ $sig == false ]]; then chk ok "开放注册" "已关闭"; else chk bad "开放注册" "已开启，任何人都能注册" "在 [19] 关闭" vw-signups "关闭开放注册"; fi
+  if [[ $sig == false ]]; then chk ok "开放注册" "已关闭"; else chk bad "开放注册" "已开启，任何人都能注册" "在 [20] 关闭" vw-signups "关闭开放注册"; fi
   case $(vw_admin_state) in
     off) chk ok "后台 /admin" "已关闭" ;;
-    argon2) chk warn "后台 /admin" "已开启（argon2 哈希令牌）" "不用时在 [20] 关闭，或在 OpenResty 中限制 /admin 的来源 IP" vw-admin "关闭后台 /admin" ;;
-    plain) chk bad "后台 /admin" "已开启，令牌为明文保存" "在 [20] 关闭或更换为 argon2 哈希令牌" vw-admin "关闭后台 /admin" ;;
-    notoken) chk bad "后台 /admin" "免令牌访问（DISABLE_ADMIN_TOKEN=true）" "在 [20] 关闭或设置令牌" vw-admin "关闭后台 /admin" ;;
+    argon2) chk warn "后台 /admin" "已开启（argon2 哈希令牌）" "不用时在 [21] 关闭，或在 OpenResty 中限制 /admin 的来源 IP" vw-admin "关闭后台 /admin" ;;
+    plain) chk bad "后台 /admin" "已开启，令牌为明文保存" "在 [21] 关闭或更换为 argon2 哈希令牌" vw-admin "关闭后台 /admin" ;;
+    notoken) chk bad "后台 /admin" "免令牌访问（DISABLE_ADMIN_TOKEN=true）" "在 [21] 关闭或设置令牌" vw-admin "关闭后台 /admin" ;;
   esac
   domain=$(vw_eff domain DOMAIN "")
   if vw_domain_validate "$domain" >/dev/null 2>&1; then
@@ -351,7 +351,7 @@ check_vw() {
     [[ $m =~ ^[0-7]{1,4}$ ]] || continue
     (((8#$m & 8#077) != 0)) && loose+=("${p#"$VW_DATA_DIR"/}:$m")
   done < <(vw_sensitive_paths)
-  if ((${#loose[@]})); then chk warn "数据目录权限" "同组或其他用户可能访问：${loose[*]}" "使用体检后的按项处理或在 [22] 收紧权限" vw-permissions "收紧数据目录权限"; else chk ok "数据目录权限" "同组和其他用户无权限"; fi
+  if ((${#loose[@]})); then chk warn "数据目录权限" "同组或其他用户可能访问：${loose[*]}" "使用体检后的按项处理或在 [23] 收紧权限" vw-permissions "收紧数据目录权限"; else chk ok "数据目录权限" "同组和其他用户无权限"; fi
   if vbm_installed; then
     local res st when
     res=/var/lib/vaultwarden-backup/last-result.env

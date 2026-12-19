@@ -54,7 +54,7 @@ apply() {
 
 fixture modes
 # 没有指定 root 策略参数时，独立 profile 不改变原有 root SSH 禁止设置。
-for mode in password key password_totp key_totp; do
+for mode in password key password_totp key_totp key_password key_password_totp; do
   apply root "$mode"
   apply alice "$mode"
   [[ $(access_profile_get root) == "$mode" && $(access_profile_get alice) == "$mode" ]] || fail 'independent profile metadata'
@@ -127,7 +127,12 @@ apply root key_totp
 apply alice password_totp
 apply bob key
 apply carol key_password_totp
-[[ $(access_profile_list | wc -l) == 4 ]] || fail 'multi-user metadata lost entries'
+apply dave key_password
+[[ $(access_profile_list | wc -l) == 5 ]] || fail 'multi-user metadata lost entries'
+access_profile_verify dave key_password "$work/keys/dave" '' || fail 'key-password profile verification'
+grep -Fxq 'auth substack common-auth' "$(access_profile_pam dave)" || fail 'key-password PAM password route missing'
+grep -Fq pam_google_authenticator "$(access_profile_pam dave)" && fail 'key-password unexpectedly requires TOTP'
+awk '$1 == "Match" { user = $3 } user == "dave" && $1 == "AuthenticationMethods" && $2 == "publickey,password" { found = 1 } END { exit !found }' "$SSHD_CONFIG" || fail 'key-password SSH sequence missing'
 access_profile_verify carol key_password_totp "$work/keys/carol" "$work/secrets/carol/totp" || fail 'expected existing strong SSH profile was not verified'
 access_profile_verify carol key_totp "$work/keys/carol" "$work/secrets/carol/totp" >"$work/output" 2>&1 && fail 'wrong profile mode verified'
 access_profile_verify carol key_password_totp "$work/keys/alice" "$work/secrets/carol/totp" >"$work/output" 2>&1 && fail 'foreign key path verified'
@@ -187,7 +192,7 @@ profiles = json.loads(metadata.read_text())['profiles']
 for user, profile in profiles.items():
     expected = 'vhm-ssh-user-' + user
     assert dispatch(user) == (True, [expected]), (user, dispatch(user))
-    needs_password = profile['mode'] in ('password', 'password_totp', 'key_password_totp') or profile['mode'] == 'key'
+    needs_password = profile['mode'] in ('password', 'password_totp', 'key_password', 'key_password_totp') or profile['mode'] == 'key'
     needs_totp = profile['mode'].endswith('_totp')
     assert dispatch(user, password=False)[0] == (not needs_password), user
     assert dispatch(user, totp=False)[0] == (not needs_totp), user
@@ -221,6 +226,12 @@ done
 fake_methods=publickey,keyboard-interactive:pam fake_context_fail=1
 access_profile_expect alice key_totp "$fake_key" >"$work/output" 2>&1 && fail 'failed user context accepted'
 [[ ! -e $work/global-fallback ]] || fail 'context verification fell back to global display'
+fake_methods=publickey,password fake_context_fail=0 fake_password=yes fake_kbd=no fake_key="$work/keys/dave"
+access_profile_expect dave key_password "$fake_key" || fail 'key-password effective SSH settings'
+fake_password=no
+access_profile_expect dave key_password "$fake_key" >"$work/output" 2>&1 && fail 'key-password disabled password accepted'
+fake_password=yes fake_methods='publickey password'
+access_profile_expect dave key_password "$fake_key" >"$work/output" 2>&1 && fail 'key-password OR authentication accepted'
 
 fixture single-user
 access_single_user >/dev/null && fail 'single-user gate reported before activation'
@@ -289,7 +300,8 @@ if kind == 'root':
 elif kind == 'absent':
     data['ssh_user'] = 'bob'
 elif kind == 'weak':
-    data['profiles']['alice']['mode'] = 'key_totp'
+    data['profiles']['alice']['mode'] = 'password_totp'
+    data['profiles']['alice']['key'] = ''
 elif kind == 'policy':
     data['root_policy'] = 'yes'
 elif kind == 'empty':

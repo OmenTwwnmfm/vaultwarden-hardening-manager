@@ -86,7 +86,7 @@ change_protected() { # 0=受保护（不能删）
   [[ $(conf_get ACCESS_CHANGE "$ACCESS_STATE" 2>/dev/null) != "$id" ]] || return 0
   vh_systemctl is-active --quiet "vhm-guard-$id.timer" 2>/dev/null && return 0
   state=$(cat "$d/status" 2>/dev/null) || state=''
-  if [[ -f $d/guard && -f $d/access-kind && ( $(<"$d/access-kind") == root-ssh || $(<"$d/access-kind") == su ) ]]; then
+  if [[ -f $d/guard && -f $d/access-kind && ( $(<"$d/access-kind") == root-ssh || $(<"$d/access-kind") == su || $(<"$d/access-kind") == admin ) ]]; then
     case $state in pending | confirmed | rollback_failed) return 0 ;; esac
   fi
   [[ $state == pending && -n $(find "$d" -maxdepth 0 -mmin -60 2>/dev/null) ]] && return 0
@@ -142,6 +142,7 @@ run_hooks() { # run_hooks 记录目录 钩子...
         ;;
       panel) panel_restore "$d" || rc=1 ;;
       firewall) bash "$VH_DIR/vh-firewall.sh" restore "$d" || rc=1 ;;
+      sudo-alternative) access_sudo_alternative_restore "$d" || rc=1 ;;
     esac
   done
   return $rc
@@ -154,6 +155,9 @@ change_rollback() {
   exec 7>"$d/.lock" || return 1
   flock -w 60 7 || { log_err "变更 $id 正在被处理"; exec 7>&-; return 1; }
   st=$(cat "$d/status" 2>/dev/null) || { log_err "无法读取变更 $id 的状态"; exec 7>&-; return 1; }
+  if [[ -f $d/irreversible ]]; then
+    log_err "此记录不能回滚：$(cat "$d/irreversible")"; exec 7>&-; return 1
+  fi
   if [[ $st == rolled_back ]]; then
     log_info "变更 $id 已经回滚过"
     exec 7>&-
@@ -170,6 +174,10 @@ change_rollback() {
     return 1
   fi
   hooks=$(change_meta "$id" HOOKS)
+  if [[ " $hooks " == *' sudo-alternative '* ]] && newer=$(change_newer_sudo_dependency "$id"); then
+    log_err "较新的 sudo/PAM 变更 $newer 依赖经典 sudo；请先回滚 $newer。"
+    exec 7>&-; return 1
+  fi
   if [[ " $hooks " == *" vw "* || " $hooks " == *" vw-permissions "* ]]; then
     local recorded_config current_config VW_DATA_DIR=${VW_DATA_DIR:-} VW_CONTAINER=${VW_CONTAINER:-}
     if [[ " $hooks " == *" vw "* ]]; then
@@ -197,13 +205,13 @@ change_rollback() {
   if ((rc == 0)); then
     change_write_status "$d" rolled_back || { log_err "变更 $id 的文件已恢复，但无法记录回滚状态"; exec 7>&-; return 1; }
   else
-    change_write_status "$d" rollback_failed || { log_err "变更 $id 回滚失败，也无法记录状态，请在 [25] 检查"; exec 7>&-; return 1; }
+    change_write_status "$d" rollback_failed || { log_err "变更 $id 回滚失败，也无法记录状态，请在 [26] 检查"; exec 7>&-; return 1; }
   fi
   exec 7>&-
   if ((rc == 0)); then
     log_ok "已回滚变更 $id（$(change_meta "$id" DESC)）"
   else
-    log_err "变更 $id 回滚时出现错误，记录标记为「回滚失败」，修复上面的问题后可在 [25] 重试"
+    log_err "变更 $id 回滚时出现错误，记录标记为「回滚失败」，修复上面的问题后可在 [26] 重试"
   fi
   return $rc
 }
@@ -232,9 +240,38 @@ change_ssh_auth_path() {
     "$SSHD_CONFIG"|"$SSHD_DROPIN"|"$SSH_SOCKET_DROPIN"|"$PAM_SSHD"|"$ROOT_KEYS"|"$GA_FILE"|\
     "$ACCESS_STATE"|"${ACCESS_PROFILES_STATE:-$VH_STATE/ssh-profiles.json}"|"$PAM_ACCESS_SSH"|"$PAM_ACCESS_LEGACY"|\
     "${PAM_PROFILE_PREFIX:-${PAM_ACCESS_SSH%/*}/vhm-ssh-user-}"*|"$ACCESS_KEYS_DIR/"*|"$ACCESS_SECRETS_DIR/"*|\
-    "$PAM_SUDO"|"$PAM_SUDO_I"|"$PAM_ACCESS_SUDO"|"$SUDOERS_ACCESS"|"$SUDOERS_DIR/90-vhm-admin-"*) return 0 ;;
+    "$PAM_SUDO"|"$PAM_SUDO_I"|"$PAM_ACCESS_SUDO"|"$SUDOERS_ACCESS"|"$SUDOERS_DIR/90-vhm-admin-"*|\
+    "${PAM_SU:-/etc/pam.d/su}"|"${PAM_SU_L:-/etc/pam.d/su-l}") return 0 ;;
     *) return 1 ;;
   esac
+}
+
+change_newer_sudo_dependency() {
+  local id=$1 other record state path
+  while IFS= read -r other; do
+    [[ $other > $id ]] || continue
+    record=$VH_CHANGES/$other
+    if [[ ! -f $record/status || -L $record/status ]] || ! state=$(cat "$record/status" 2>/dev/null); then
+      printf '%s\n' "$other"; return 0
+    fi
+    case $state in
+      rolled_back) continue ;;
+      applied|confirmed|pending|rollback_failed) ;;
+      *) printf '%s\n' "$other"; return 0 ;;
+    esac
+    if [[ ! -f $record/files.tsv || -L $record/files.tsv ]] ||
+      ! awk -F'\t' 'NF != 5 || $5 !~ /^\// { bad=1 } END { exit bad }' "$record/files.tsv"; then
+      printf '%s\n' "$other"; return 0
+    fi
+    while IFS=$'\t' read -r _ _ _ _ path; do
+      case $path in
+        "$PAM_SUDO"|"$PAM_SUDO_I"|"$PAM_ACCESS_SUDO"|"$SUDOERS_ACCESS"|"$SUDOERS_DIR/90-vhm-admin-"*|"$ACCESS_STATE"|"${PAM_SU:-/etc/pam.d/su}"|"${PAM_SU_L:-/etc/pam.d/su-l}"|"$ACCESS_SECRETS_DIR/"*)
+          printf '%s\n' "$other"; return 0 ;;
+      esac
+    done <"$record/files.tsv"
+    if [[ -f $record/admin-required ]]; then printf '%s\n' "$other"; return 0; fi
+  done < <(change_ids)
+  return 1
 }
 
 # 自动回滚检查全部路径；手动回滚只检查认证路径，并返回一个阻挡记录的编号。
@@ -270,7 +307,7 @@ change_auto_rollback() {
   [[ $id =~ ^[0-9]{8}-[0-9]{6}-[0-9]+$ && -d $VH_CHANGES/$id ]] || return 1
   [[ $(cat "$VH_CHANGES/$id/status" 2>/dev/null) == pending ]] || return 0
   if change_newer_overlap "$id"; then
-    log_warn "变更 $id 之后已有新的变更修改了同一批文件，自动回滚取消；请人工确认后在 [25] 处理"
+    log_warn "变更 $id 之后已有新的变更修改了同一批文件，自动回滚取消；请人工确认后在 [26] 处理"
     return 0
   fi
   log_warn "变更 $id ${2:-在保护时间内未被确认}，自动回滚"
@@ -342,7 +379,7 @@ guard_start() {
   else
     log_err "无法启动自动回滚定时器，未修改 SSH 配置"
   fi
-  change_status rolled_back || log_err "无法关闭未应用的变更记录，请在 [25] 检查"
+  change_status rolled_back || log_err "无法关闭未应用的变更记录，请在 [26] 检查"
   return 1
 }
 guard_stop() { vh_systemctl stop "vhm-guard-$CHG_ID.timer" >/dev/null 2>&1 || true; }
@@ -355,9 +392,9 @@ guard_abort() {
 guard_confirm() {
   if ! change_claim_confirmed "$CHG_ID"; then
     case $(cat "$CHG_DIR/status" 2>/dev/null) in
-      rollback_failed) log_err "自动回滚失败，配置可能处于不一致状态，请立即用 VNC 登录检查并在 [25] 重试回滚。" ;;
+      rollback_failed) log_err "自动回滚失败，配置可能处于不一致状态，请立即用 VNC 登录检查并在 [26] 重试回滚。" ;;
       rolled_back) log_err "确认太晚，已经自动回滚。" ;;
-      *) log_err "无法保存确认状态，回滚保护未取消。请保持当前窗口并检查 [25]。" ;;
+      *) log_err "无法保存确认状态，回滚保护未取消。请保持当前窗口并检查 [26]。" ;;
     esac
     return 1
   fi

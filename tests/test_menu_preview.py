@@ -13,7 +13,7 @@ VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
 class MenuPreviewTests(unittest.TestCase):
     def test_real_menu_contains_all_actions(self):
         menu = "\n".join(GENERATOR["menu_lines"](SOURCE, VERSION))
-        for action in range(28):
+        for action in range(29):
             self.assertIn(f"[{action:02d}] ", menu)
 
     def test_menu_edit_changes_preview(self):

@@ -30,6 +30,7 @@ load_list() {
 }
 
 status_name() {
+  if [[ -f $VH_CHANGES/$1/irreversible ]]; then printf '不可回滚/'; fi
   case $(cat "$VH_CHANGES/$1/status" 2>/dev/null) in
     applied) echo 已生效 ;;
     confirmed) echo 已确认 ;;
@@ -98,6 +99,10 @@ do_rollback() {
     log_err "无效序号，请输入 1-${#CHG_LIST[@]} 之间的序号"
   done
   id=${CHG_LIST[$((n - 1))]}
+  if [[ -f $VH_CHANGES/$id/irreversible ]]; then
+    log_err "不可回滚：$(cat "$VH_CHANGES/$id/irreversible")"
+    return 1
+  fi
   if [[ $(cat "$VH_CHANGES/$id/status" 2>/dev/null) == rolled_back ]]; then
     log_info "这条变更已经回滚过"
     return 0
@@ -105,6 +110,7 @@ do_rollback() {
   echo "将恢复以下文件到修改前的状态："
   awk -F'\t' '{ print "  " $5 ($2 == 0 ? "（修改前不存在，将删除）" : "") }' "$VH_CHANGES/$id/files.tsv"
   [[ -f $VH_CHANGES/$id/panel.prev ]] && echo "  1Panel 面板设置：$(tr '\n' ' ' <"$VH_CHANGES/$id/panel.prev")"
+  [[ ! -f $VH_CHANGES/$id/sudo-alternative.prev ]] || echo "  默认 sudo 实现：切回 $(cat "$VH_CHANGES/$id/sudo-alternative.prev")（先回滚较新的 sudo/PAM 记录）"
   for ((i = 0; i < n - 1; i++)); do
     local st
     st=$(cat "$VH_CHANGES/${CHG_LIST[$i]}/status" 2>/dev/null)

@@ -56,6 +56,7 @@ source "$VH_DIR/lib/ssh-console-auth.sh"
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   case ${1:-status} in
     status) show_status ;;
+    passwords) need_root; bash "$VH_DIR/vh-access.sh" passwords ;;
     keys) need_root; with_lock keys_menu ;;
     port) need_root; with_lock change_port ;;
     x11-off) need_root; with_lock disable_x11_forwarding ;;

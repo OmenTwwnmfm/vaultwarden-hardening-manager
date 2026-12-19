@@ -85,6 +85,9 @@ def fixture(arguments):
             for name, account in credentials["accounts"].items()
         ),
     )
+    credentials["accounts"]["sudo"] = {
+        "seed": base64.b32encode(secrets.token_bytes(20)).decode("ascii"),
+    }
     keys = Path(arguments.key_file).parent
     seed_directory = Path(arguments.seed_file).parent.parent
     for name in ("root", "managed", "keyonly", "wrong"):
@@ -111,13 +114,20 @@ def fixture(arguments):
             seed_file,
             credentials["accounts"][name]["seed"] + '\n" TOTP_AUTH\n" WINDOW_SIZE 3\n',
         )
+    write_private(
+        seed_directory / "root" / "sudo-totp",
+        credentials["accounts"]["sudo"]["seed"] + '\n" TOTP_AUTH\n" WINDOW_SIZE 3\n',
+    )
     write_private(work / "fixture.json", json.dumps(credentials))
 
 
 def totp(credentials, username, token_mode="correct"):
+    if token_mode == "recovery":
+        return credentials["accounts"][username]["recovery"]
     def calculate(account, step):
+        seed = credentials["accounts"][account]["seed"]
         digest = hmac.new(
-            base64.b32decode(credentials["accounts"][account]["seed"]),
+            base64.b32decode(seed + "=" * (-len(seed) % 8)),
             struct.pack(">Q", step), hashlib.sha1,
         ).digest()
         offset = digest[-1] & 15
@@ -227,7 +237,9 @@ def profile_login(credentials, username, mode, key_mode=None, password_mode="cor
             transport.auth_publickey(username, key)
             if mode != "key":
                 require(not transport.is_authenticated(), "SSH accepted a public key alone")
-        if mode == "password":
+        if mode in ("password", "key_password"):
+            if mode == "key_password":
+                prompts_seen["password"] += 1
             transport.auth_password(username, password, fallback=False)
         elif mode != "key":
             transport.auth_interactive(username, respond)
@@ -329,8 +341,10 @@ SUDO_CHALLENGE = re.compile(
 )
 
 
-def sudo_command(channel, credentials, password_mode="correct", token_mode="correct", login=False, noninteractive=False, username=None, command="/usr/bin/id -u", invalidate=False):
+def sudo_command(channel, credentials, password_mode="correct", token_mode="correct", login=False, noninteractive=False, username=None, command="/usr/bin/id -u", invalidate=False, password_account=None, token_account=None):
     username = username or credentials["user"]
+    password_account = password_account or username
+    token_account = token_account or username
     arguments = "-n" if noninteractive else ""
     if login:
         arguments += " -i"
@@ -364,13 +378,19 @@ def sudo_command(channel, credentials, password_mode="correct", token_mode="corr
             require(not noninteractive, "noninteractive sudo asked for a secret")
             if challenge.lastgroup == "token":
                 prompts["token"] += 1
-                value = "" if token_mode == "missing" else totp(credentials, username, token_mode)
+                value = (
+                    "" if token_mode == "missing"
+                    else totp(credentials, username) if token_mode == "login"
+                    else totp(credentials, token_account, token_mode)
+                )
             else:
                 prompts["password"] += 1
-                password = credentials["accounts"][username]["password"]
+                password = credentials["accounts"][password_account]["password"]
                 value = (
                     password if password_mode == "correct"
-                    else "" if password_mode == "missing" else password + "!"
+                    else "" if password_mode == "missing"
+                    else credentials["accounts"][username]["password"] if password_mode == "login"
+                    else password + "!"
                 )
             require(sum(prompts.values()) <= 12, "sudo repeated too many challenges")
             channel.sendall(value + "\n")
@@ -564,6 +584,8 @@ def create_user_checks(credentials):
     try:
         with sudo_shell(root) as channel:
             channel.sendall("/usr/local/bin/vhm test-create-user; printf '\\nVHM_CREATE_DONE:%s\\n' \"$?\"\n")
+            wait_marker(channel, USER_MENU_PROMPT, "SSH goal menu", completed=CREATE_DONE)
+            channel.sendall("2\n")
             select_ordinary_user(channel, username, "create user", CREATE_DONE)
             wait_marker(channel, CONFIRM_PROMPT, "account creation confirmation", completed=CREATE_DONE, diagnostics=CREATE_DIAGNOSTICS)
             channel.sendall("yes\n")
@@ -617,10 +639,11 @@ SU_PHASE = re.compile(
 
 def menu_action(channel, command, username, action):
     label = {7: "sudo grant", 8: "root SSH switch"}[action]
+    if action == 7:
+        command = f"/usr/local/bin/vhm test-sudo-grant {shlex.quote(username)}"
+    else:
+        command += " " + shlex.quote(username)
     channel.sendall(f"{command}; printf '\\nVHM_MENU_DONE:%s\\n' \"$?\"\n")
-    select_ordinary_user(channel, username, label, MENU_DONE)
-    wait_marker(channel, USER_MENU_PROMPT, f"{label}: selected user menu", completed=MENU_DONE)
-    channel.sendall(f"{action}\n")
     wait_marker(channel, CONFIRM_PROMPT, f"{label}: confirmation", completed=MENU_DONE)
 
 
@@ -715,6 +738,8 @@ def root_switch_checks(credentials, control, username, ssh_config, original_ssh,
         control.sendall("yes\n")
 
         if scenario != "unverified":
+            wait_marker(control, "输入 yes 确认关闭 root SSH，其他输入取消：", "root cutover confirmation", completed=MENU_DONE)
+            control.sendall("yes\n")
             require(root_phase(control, "final") == change, "root SSH switch changed transaction between phases")
             require(pam_snapshot() == original_pam and grant.read_bytes() == original_grant,
                     "root SSH switch changed PAM or sudo policy during the transition")
@@ -739,8 +764,323 @@ def root_switch_checks(credentials, control, username, ssh_config, original_ssh,
         print(f"PASS access-auth root-switch-{scenario}")
 
 
-def su_command(channel, credentials, target, command="/usr/bin/id -u", password_mode="correct"):
-    channel.sendall(f"su --pty - {target} -c {shlex.quote(command)}; printf '\\nVHM_SU_DONE:%s\\n' \"$?\"\n")
+def admin_wizard_verify(credentials, record, phase, mode):
+    marker = record / f"access-verified-{phase}"
+    require(not marker.exists(), "administrator verification was recorded before the new login")
+    time.sleep(0.05)
+    transport = positive_login(credentials)
+    try:
+        with sudo_shell(transport) as channel:
+            options = {"token_account": "sudo"}
+            if mode == "root_totp":
+                options["password_account"] = "root"
+            result = sudo_command(channel, credentials, invalidate=True,
+                                  command=f"/usr/local/bin/vhm access-verify {record.name} {phase}", **options)
+            require(result.status == 0 and result.passwords > 0 and
+                    (result.tokens > 0) == (mode != "user_password") and marker.is_file(),
+                    f"administrator {phase} real SSH and sudo verification failed: " + result.detail())
+    finally:
+        transport.close()
+    content = marker.read_text().strip()
+    cutoff = int((record / "access-cutoff").read_text())
+    require(re.fullmatch(r"[0-9]+:[0-9]+", content) and int(content.split(":", 1)[1]) > cutoff,
+            "administrator verification did not originate from a fresh SSH connection")
+    info = marker.stat()
+    require(info.st_uid == 0 and info.st_mode & 0o777 == 0o600,
+            "administrator verification marker is not root-private")
+
+
+def admin_wizard_checks(credentials):
+    changes = Path(credentials["work"]) / "state" / "changes"
+    ssh_config = Path("/etc/ssh/sshd_config")
+    original_ssh = ssh_config.read_bytes()
+    original_pam = pam_snapshot()
+    sudoers = Path("/etc/sudoers.d")
+    original_sudoers = {path.name: path.read_bytes() for path in sudoers.iterdir() if path.is_file()}
+    shells = set(Path("/etc/shells").read_text().splitlines())
+    users = []
+    for entry in Path("/etc/passwd").read_text().splitlines():
+        fields = entry.split(":")
+        if (len(fields) == 7 and 1000 <= int(fields[2]) < 65534 and
+                fields[5].startswith("/") and fields[6] in shells):
+            users.append(fields[0])
+    choice = users.index(credentials["user"]) + 1
+    root, _prompts = profile_login(credentials, "root", "key")
+    require(root is not None, "root SSH failed before the administrator wizard")
+    try:
+        with sudo_shell(root) as control:
+            scenarios = [("unverified", "root_totp", 180), ("declined-cutover", "root_totp", 180),
+                         ("timeout", "root_totp", 60), ("confirmed", "root_totp", 180),
+                         ("confirmed", "user_totp", 180), ("confirmed", "user_password", 180)]
+            for scenario, mode, seconds in scenarios:
+                control.sendall(f"/usr/local/bin/vhm test-admin-wizard {seconds}; printf '\\nVHM_MENU_DONE:%s\\n' \"$?\"\n")
+                wait_marker(control, "请选择管理员用户 [1]：", "administrator selection", completed=MENU_DONE)
+                control.sendall(f"{choice}\n")
+                wait_marker(control, "请选择 [1]：", "administrator SSH factors", completed=MENU_DONE)
+                control.sendall("\n")
+                wait_marker(control, "请选择 [1]：", "administrator sudo factors", completed=MENU_DONE)
+                control.sendall({"root_totp": "1\n", "user_totp": "2\n", "user_password": "3\n"}[mode])
+                wait_marker(control, CONFIRM_PROMPT, "administrator execution confirmation", completed=MENU_DONE)
+                require(ssh_config.read_bytes() == original_ssh and pam_snapshot() == original_pam,
+                        "administrator wizard changed SSH or PAM before confirmation")
+                control.sendall("yes\n")
+                change = root_phase(control, "login")
+                record = changes / change
+                require((record / "access-kind").read_text().strip() == "admin" and
+                        (record / "access-sudo-mode").read_text().strip() == mode,
+                        "administrator wizard recorded the wrong migration or sudo mode")
+                legacy_login(credentials, "root", True)
+                legacy_login(credentials, "root", True, password=True)
+                if scenario != "unverified":
+                    admin_wizard_verify(credentials, record, "login", mode)
+                control.sendall("yes\n")
+                if scenario != "unverified":
+                    wait_marker(control, "输入 yes 确认关闭 root SSH，其他输入取消：", "administrator cutover confirmation", completed=MENU_DONE)
+                    legacy_login(credentials, "root", True)
+                    control.sendall("no\n" if scenario == "declined-cutover" else "yes\n")
+                    if scenario != "declined-cutover":
+                        require(root_phase(control, "final") == change,
+                                "administrator wizard changed transaction between verification phases")
+                        managed_sudo_mode_checks(credentials, "root_totp", final=True)
+                        if scenario == "confirmed":
+                            admin_wizard_verify(credentials, record, "final", mode)
+                            control.sendall("yes\n")
+                status = menu_done(control, f"administrator {mode} {scenario} result", timeout=seconds + 15)
+                if scenario == "confirmed":
+                    require(status == 0 and (record / "status").read_text().strip() == "confirmed",
+                            "administrator wizard did not commit both verified phases")
+                    managed_sudo_mode_checks(credentials, "root_totp", final=True)
+                    if mode == "root_totp":
+                        password_menu_check(credentials, control, "root", "lock", expected=False)
+                        for purpose in ("ssh", "sudo"):
+                            totp_rebind_check(credentials, control, purpose, mode)
+                    control.sendall(f"/usr/local/bin/vhm test-root-rollback {change}; printf '\\nVHM_MENU_DONE:%s\\n' \"$?\"\n")
+                    require(menu_done(control, "administrator wizard rollback") == 0,
+                            "confirmed administrator migration could not be rolled back")
+                else:
+                    require(status != 0, "unverified, cancelled or expired wizard reported success")
+                require((record / "status").read_text().strip() == "rolled_back" and
+                        ssh_config.read_bytes() == original_ssh and pam_snapshot() == original_pam,
+                        "administrator wizard failed to restore SSH and PAM")
+                require({path.name: path.read_bytes() for path in sudoers.iterdir() if path.is_file()} == original_sudoers,
+                        "administrator wizard failed to restore the original sudo policy")
+                legacy_login(credentials, "root", True)
+                legacy_login(credentials, credentials["other"], True)
+                print(f"PASS access-auth admin-wizard-{mode}-{scenario}", flush=True)
+    finally:
+        root.close()
+
+
+def begin_menu(channel, command):
+    channel.sendall(f"{command}; printf '\\nVHM_MENU_DONE:%s\\n' \"$?\"\n")
+
+
+def choose_object_user(channel, username):
+    wait_marker(channel, USER_TYPE_PROMPT, "object user selection", completed=MENU_DONE)
+    channel.sendall("1\n" if username == "root" else "2\n")
+    if username != "root":
+        wait_marker(channel, "已有普通用户名: ", "object username", completed=MENU_DONE)
+        channel.sendall(username + "\n")
+
+
+def password_menu_check(credentials, control, username, action, expected=True):
+    begin_menu(control, "/usr/local/bin/vhm test-password-menu")
+    choose_object_user(control, username)
+    wait_marker(control, USER_MENU_PROMPT, "password action", completed=MENU_DONE)
+    control.sendall({"change": "1\n", "lock": "2\n", "unlock": "3\n"}[action])
+    if not expected:
+        require(menu_done(control, "password protection") != 0, "password protection accepted an unsafe action")
+        require(subprocess.check_output(["passwd", "-S", username], text=True).split()[1] == "P",
+                "password protection changed the account state")
+        return
+    wait_marker(control, CONFIRM_PROMPT, "password confirmation", completed=MENU_DONE)
+    control.sendall("yes\n")
+    if action == "change":
+        new_password = secrets.token_urlsafe(24)
+        wait_marker(control, "New password:", "new password", completed=MENU_DONE)
+        control.sendall(new_password + "\n")
+        wait_marker(control, "Retype new password:", "new password confirmation", completed=MENU_DONE)
+        control.sendall(new_password + "\n")
+    require(menu_done(control, "password operation") == 0, "password menu operation failed")
+    if action == "change":
+        credentials["accounts"][username]["password"] = new_password
+    require(subprocess.check_output(["passwd", "-S", username], text=True).split()[1] ==
+            ("L" if action == "lock" else "P"), "password menu reported an incorrect account state")
+    changes = Path(credentials["work"]) / "state" / "changes"
+    records = [record for record in changes.iterdir() if (record / "irreversible").is_file()]
+    require(records, "password operation lacks an irreversible record")
+
+
+def key_menu_open(control, username, *, credentials=None):
+    command = "/usr/local/bin/vhm test-keys-menu"
+    if credentials is not None:
+        command = "sudo -k " + command
+    begin_menu(control, command)
+    if credentials is not None:
+        wait_match(control, re.compile(rb"\[sudo\] password for [^:\r\n]+:"),
+                   "key management sudo", completed=MENU_DONE)
+        control.sendall(credentials["accounts"][username]["password"] + "\n")
+    choose_object_user(control, username)
+    wait_marker(control, USER_MENU_PROMPT, "key management menu", completed=MENU_DONE)
+
+
+def key_menu_delete(control, index, *, refused=False):
+    control.sendall("2\n")
+    wait_marker(control, "输入要删除的序号: ", "key deletion selection", completed=MENU_DONE)
+    control.sendall(f"{index}\n")
+    if not refused:
+        wait_marker(control, CONFIRM_PROMPT, "key deletion confirmation", completed=MENU_DONE)
+        control.sendall("yes\n")
+    wait_marker(control, USER_MENU_PROMPT, "key management return", completed=MENU_DONE)
+
+
+def key_menu_close(control):
+    control.sendall("0\n")
+    require(menu_done(control, "key management completion") == 0, "key menu failed to return")
+
+
+def object_checks(credentials):
+    root, _prompts = profile_login(credentials, "root", "key")
+    require(root is not None, "root SSH failed before object management")
+    try:
+        with sudo_shell(root) as control:
+            for username in ("root", credentials["key_user"]):
+                original = credentials["accounts"][username]["password"]
+                password_menu_check(credentials, control, username, "change")
+                legacy_login(credentials, username, True, password=True)
+                changed = credentials["accounts"][username]["password"]
+                credentials["accounts"][username]["password"] = original
+                legacy_login(credentials, username, False, password=True)
+                credentials["accounts"][username]["password"] = changed
+                password_menu_check(credentials, control, username, "lock")
+                legacy_login(credentials, username, False, password=True)
+                password_menu_check(credentials, control, username, "unlock")
+                legacy_login(credentials, username, True, password=True)
+                quiet_run(["chpasswd"], username + ":" + original + "\n")
+                credentials["accounts"][username]["password"] = original
+                print(f"PASS access-auth password-change-lock-unlock-{username}", flush=True)
+            key = paramiko.RSAKey.generate(2048)
+            replacement = Path(credentials["work"]) / "replacement.key"
+            key.write_private_key_file(str(replacement))
+            replacement.chmod(0o600)
+            public = f"{key.get_name()} {key.get_base64()}"
+            changes = Path(credentials["work"]) / "state" / "changes"
+            for username in ("root", credentials["user"]):
+                target = Path("/root/.ssh/authorized_keys") if username == "root" else Path("/etc/ssh/vhm-authorized-keys") / username
+                before = target.read_bytes()
+                key_menu_open(control, username)
+                key_menu_delete(control, 1, refused=True)
+                require(target.read_bytes() == before, "sole-key protection changed the key file")
+                existing = set(changes.iterdir())
+                control.sendall("1\n")
+                wait_marker(control, "请粘贴一行公钥", "public key input", completed=MENU_DONE)
+                control.sendall(public + "\n")
+                wait_marker(control, CONFIRM_PROMPT, "public key confirmation", completed=MENU_DONE)
+                control.sendall("yes\n")
+                wait_marker(control, USER_MENU_PROMPT, "key addition return", completed=MENU_DONE)
+                added = set(changes.iterdir()) - existing
+                require(len(added) == 1 and key.get_base64() in target.read_text(), "key addition was not recorded")
+                info = target.stat()
+                require(info.st_uid == 0 and info.st_mode & 0o777 == (0o600 if username == "root" else 0o644),
+                        "key addition changed required ownership or mode")
+                mode = "key" if username == "root" else "key_password"
+                expect_profile(credentials, username, mode, key_mode="replacement")
+                if username == "root":
+                    key_menu_delete(control, 1, refused=True)
+                    require(key.get_base64() in target.read_text(), "current root key protection failed")
+                else:
+                    key_menu_close(control)
+                    ordinary, _prompts = profile_login(credentials, username, mode)
+                    require(ordinary is not None, "ordinary key SSH failed")
+                    try:
+                        with sudo_shell(ordinary) as ordinary_control:
+                            key_menu_open(ordinary_control, username, credentials=credentials)
+                            key_menu_delete(ordinary_control, 1, refused=True)
+                            key_menu_close(ordinary_control)
+                    finally:
+                        ordinary.close()
+                    require(target.read_bytes().startswith(before), "current ordinary key protection failed")
+                    key_menu_open(control, username)
+                existing = set(changes.iterdir())
+                key_menu_delete(control, 2)
+                deleted = set(changes.iterdir()) - existing
+                require(len(deleted) == 1 and key.get_base64() not in target.read_text(), "key deletion was not recorded")
+                key_menu_close(control)
+                reject_profile(credentials, username, mode, key_mode="replacement")
+                for record in (deleted.pop(), added.pop()):
+                    begin_menu(control, f"/usr/local/bin/vhm test-root-rollback {record.name}")
+                    require(menu_done(control, "key rollback") == 0, "key record could not be rolled back")
+                    if key.get_base64() in target.read_text():
+                        expect_profile(credentials, username, mode, key_mode="replacement")
+                require(target.read_bytes() == before, "key rollback failed to restore the original file")
+                print(f"PASS access-auth key-add-delete-login-guards-rollback-{username}", flush=True)
+    finally:
+        root.close()
+
+
+def totp_rebind_check(credentials, control, purpose, mode=None):
+    account = "sudo" if purpose == "sudo" else "root" if purpose == "legacy" else credentials["user"]
+    secret = Path("/root/.google_authenticator") if purpose == "legacy" else Path("/etc/security/vhm-access") / ("root/sudo-totp" if purpose == "sudo" else f"{account}/totp")
+    before = secret.read_bytes()
+    original = credentials["accounts"][account].copy()
+    changes = Path(credentials["work"]) / "state" / "changes"
+    existing = set(changes.iterdir())
+    begin_menu(control, f"/usr/local/bin/vhm test-totp-rebind {purpose}")
+    wait_marker(control, CONFIRM_PROMPT, "TOTP rebind confirmation", completed=MENU_DONE)
+    control.sendall("yes\n")
+    seed_prompt = re.compile(rb"secret=([A-Z2-7]+).*?" + re.escape("输入验证器上显示的 6 位动态口令: ".encode()), re.DOTALL)
+    match = wait_match(control, seed_prompt, "new authenticator verification", completed=MENU_DONE)
+    credentials["accounts"][account]["seed"] = match.group(1).decode("ascii")
+    control.sendall(totp(credentials, account) + "\n")
+    wait_marker(control, "已保存应急码？按 Enter 继续 ", "recovery code acknowledgement", completed=MENU_DONE)
+    control.sendall("\n")
+    if mode is not None:
+        record = changes / root_phase(control, "final")
+        admin_wizard_verify(credentials, record, "final", mode)
+    else:
+        wait_marker(control, "新窗口登录成功了吗？输入 yes 保留: ", "new TOTP login confirmation", completed=MENU_DONE)
+        expect_profile(credentials, "root", "key_totp")
+    control.sendall("yes\n")
+    require(menu_done(control, "TOTP rebind") == 0, "TOTP rebind did not complete")
+    records = set(changes.iterdir()) - existing
+    require(len(records) == 1 and secret.read_bytes() != before, "TOTP rebind did not record a new secret")
+    record = records.pop()
+    recovery = re.findall(r"(?m)^[0-9]{8}$", secret.read_text())
+    require(len(recovery) == 5, "TOTP rebind did not generate five recovery codes")
+    credentials["accounts"][account]["recovery"] = recovery[0]
+    if purpose == "sudo":
+        transport = positive_login(credentials)
+        try:
+            with sudo_shell(transport) as ordinary:
+                result = sudo_command(ordinary, credentials, password_account="root", token_account="sudo", token_mode="recovery")
+                require(result.status == 0 and result.ran_as_root and result.both_factors,
+                        "sudo recovery code did not authenticate: " + result.detail())
+        finally:
+            transport.close()
+    else:
+        expect_profile(credentials, account, "key_totp" if purpose == "legacy" else "key_password_totp", token_mode="recovery")
+    require(recovery[0] not in secret.read_text().splitlines(), "used recovery code remained available")
+    begin_menu(control, f"/usr/local/bin/vhm test-root-rollback {record.name}")
+    require(menu_done(control, "TOTP rollback") == 0, "TOTP rebind rollback failed")
+    require(secret.read_bytes() == before, "TOTP rollback did not restore the old authenticator")
+    credentials["accounts"][account] = original
+    print(f"PASS access-auth totp-rebind-recovery-rollback-{purpose}", flush=True)
+
+
+def legacy_totp_checks(credentials):
+    root, _prompts = profile_login(credentials, "root", "key_totp")
+    require(root is not None, "legacy root TOTP login failed")
+    try:
+        with sudo_shell(root) as control:
+            totp_rebind_check(credentials, control, "legacy")
+            expect_profile(credentials, "root", "key_totp")
+    finally:
+        root.close()
+
+
+def su_command(channel, credentials, target, command="/usr/bin/id -u", password_mode="correct", login=True):
+    login_option = "- " if login else ""
+    channel.sendall(f"su --pty {login_option}{target} -c {shlex.quote(command)}; printf '\\nVHM_SU_DONE:%s\\n' \"$?\"\n")
     pending = ""
     output = ""
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -901,6 +1241,8 @@ def su_switch_checks(credentials):
                                     result.tokens == 0 and marker.is_file(),
                                     "new SSH and su login verification failed: " + result.detail())
                             control.sendall("yes\n")
+                            wait_marker(control, "输入 yes 确认关闭 root SSH，其他输入取消：", "su cutover confirmation", completed=MENU_DONE)
+                            control.sendall("yes\n")
                             final_change, final_command = su_phase(control, "final", target)
                             require(final_change == change, "su migration changed transaction between phases")
                             legacy_login(credentials, "root", False)
@@ -991,7 +1333,7 @@ def expect_profile(credentials, username, mode, **options):
     require(transport is not None, f"SSH profile was rejected for {username} using {mode}")
     try:
         require((execute_id(transport, username, mode) == "0") == (username == "root"), "profile authenticated an unexpected account")
-        password_required = mode in ("password_totp", "key_password_totp")
+        password_required = mode in ("password_totp", "key_password", "key_password_totp")
         require((prompts["password"] > 0) == password_required, "profile used another account's password route")
         require((prompts["token"] > 0) == mode.endswith("_totp"), "profile used another account's TOTP route")
     finally:
@@ -1010,7 +1352,7 @@ def profiles_check(credentials, updated=False):
     user = credentials["user"]
     key_user = credentials["key_user"]
     expect_profile(credentials, "root", "key_totp")
-    expect_profile(credentials, key_user, "key")
+    expect_profile(credentials, key_user, "key_password" if updated else "key")
     expect_profile(credentials, user, "password" if updated else "password_totp")
     legacy_login(credentials, credentials["other"], True)
     for options in (
@@ -1023,6 +1365,12 @@ def profiles_check(credentials, updated=False):
     reject_profile(credentials, key_user, "key", key_mode="missing")
     reject_profile(credentials, key_user, "password")
     if updated:
+        reject_profile(credentials, key_user, "key")
+        for options in (
+            {"key_mode": "missing"}, {"key_mode": "wrong"},
+            {"password_mode": "missing"}, {"password_mode": "wrong"},
+        ):
+            reject_profile(credentials, key_user, "key_password", **options)
         reject_profile(credentials, user, "password", password_mode="wrong")
         reject_profile(credentials, user, "password", password_mode="missing")
     else:
@@ -1032,6 +1380,42 @@ def profiles_check(credentials, updated=False):
             {"token_mode": "missing"}, {"token_mode": "wrong"}, {"token_mode": "foreign"},
         ):
             reject_profile(credentials, user, "password_totp", **options)
+
+
+def managed_sudo_mode_checks(credentials, mode, final=False):
+    if final:
+        legacy_login(credentials, "root", False)
+        legacy_login(credentials, "root", False, password=True)
+        legacy_login(credentials, credentials["other"], False)
+        transport = positive_login(credentials)
+        transport.close()
+        return
+    transport = positive_login(credentials)
+    root_mode = mode == "root_totp"
+    options = {"password_account": "root", "token_account": "sudo"} if root_mode else {}
+    try:
+        with sudo_shell(transport) as channel:
+            for login in (False, False, True, True):
+                result = sudo_command(channel, credentials, login=login, **options)
+                require(result.status == 0 and result.ran_as_root, "managed sudo mode did not run as root: " + result.detail())
+                require(result.passwords > 0 and (result.tokens > 0) == root_mode, "managed sudo mode skipped required factors or changed mode: " + result.detail())
+            result = sudo_command(channel, credentials, noninteractive=True, **options)
+            require(result.status != 0, "managed sudo mode reused cached authorization: " + result.detail())
+            factors = [("wrong", "correct"), ("missing", "correct")]
+            if root_mode:
+                factors += [("login", "correct"), ("correct", "wrong"), ("correct", "missing"),
+                            ("correct", "login"), ("correct", "foreign")]
+            for password_mode, token_mode in factors:
+                result = sudo_command(channel, credentials, password_mode, token_mode, **options)
+                require(result.status != 0, "managed sudo mode accepted another or missing factor: " + result.detail())
+            if root_mode:
+                for target in ("root", credentials["other"]):
+                    for login in (False, True):
+                        result = su_command(channel, credentials, target, login=login)
+                        require(result.status != 0 and result.passwords == 0, "ordinary caller bypassed su restriction: " + result.detail())
+    finally:
+        transport.close()
+    original_sudo_check(credentials, credentials["other"])
 
 
 def check(arguments):
@@ -1074,12 +1458,25 @@ def check(arguments):
             original_sudo_check(credentials, credentials["other"])
     elif arguments.stage in ("profiles", "profiles-updated"):
         profiles_check(credentials, updated=arguments.stage == "profiles-updated")
+    elif arguments.stage in ("root-totp", "root-totp-final", "user-password"):
+        with report_step(arguments.stage):
+            managed_sudo_mode_checks(credentials, "user_password" if arguments.stage == "user-password" else "root_totp",
+                                     final=arguments.stage == "root-totp-final")
     elif arguments.stage in ("verify-login", "verify-final"):
         with report_step(arguments.stage):
             verify_checks(credentials, arguments.change, arguments.stage.removeprefix("verify-"))
     elif arguments.stage == "su-switch":
         with report_step(arguments.stage):
             su_switch_checks(credentials)
+    elif arguments.stage == "admin-wizard":
+        with report_step(arguments.stage):
+            admin_wizard_checks(credentials)
+    elif arguments.stage == "objects":
+        with report_step(arguments.stage):
+            object_checks(credentials)
+    elif arguments.stage == "legacy-totp":
+        with report_step(arguments.stage):
+            legacy_totp_checks(credentials)
     print(f"PASS access-auth {arguments.stage}")
 
 
@@ -1088,7 +1485,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "stage",
-        choices=("fixture", "baseline", "login-identity", "create-user", "stage-one", "stage-two", "verify-login", "verify-final", "rollback", "profiles", "profiles-updated", "su-switch"),
+        choices=("fixture", "baseline", "login-identity", "create-user", "stage-one", "stage-two", "verify-login", "verify-final", "rollback", "profiles", "profiles-updated", "su-switch", "admin-wizard", "root-totp", "root-totp-final", "user-password", "objects", "legacy-totp"),
     )
     parser.add_argument("work")
     parser.add_argument("--key-file")

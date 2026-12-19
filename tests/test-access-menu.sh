@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 实际读取 [06] 用户类型/用户名/模式输入；配置写入与系统账户操作由隔离 mock 记录。
+# 实际读取 [08] 目标/用户类型/用户名/模式输入；系统操作由隔离 mock 记录。
 set -Euo pipefail
 cd "$(dirname "$0")/.." || exit 1
 test_dir=$(mktemp -d) || exit 1
@@ -16,6 +16,8 @@ source scripts/vh-access.sh
 fail() { echo "FAIL $*" >&2; exit 1; }
 trace="$test_dir/trace"
 title() { printf '%s\n' "$*"; }
+access_status_summary() { printf 'fixture access summary\n'; }
+access_status_user() { printf '%s：fixture account status\n' "$1"; }
 getent() {
   [[ $1 == passwd && $# == 2 ]] || fail 'unexpected getent invocation'
   case $2 in
@@ -100,36 +102,36 @@ access_profile_configure() { printf 'profile\t%s\t%s\n' "$1" "$2" >>"$trace"; }
 access_active() { return 1; }
 ga_install() { printf 'ga-install\n' >>"$trace"; return 1; }
 : >"$trace"
-access_auth_menu < <(printf '2\n%s\n6\n' "$fixture_user") >"$test_dir/output" 2>&1 && fail 'advanced migration accepted an account without sudo'
-grep -Fq '只配置 SSH 请使用 [06] 的 [1]–[4]' "$test_dir/output" || fail 'advanced migration did not explain how to proceed without sudo'
-[[ ! -s $trace ]] || fail 'advanced migration changed anything before verifying sudo'
+access_admin_wizard() { printf 'wizard\n' >>"$trace"; }
+access_admin_check() { printf 'check\n' >>"$trace"; }
+access_auth_menu <<<1 >"$test_dir/output" 2>&1 || fail 'wizard goal failed'
+[[ $(<"$trace") == wizard ]] || fail 'wizard goal was not dispatched'
+: >"$trace"
+access_auth_menu <<<3 >"$test_dir/output" 2>&1 || fail 'check goal failed'
+[[ $(<"$trace") == check ]] || fail 'readonly goal was not dispatched'
 
 access_setup() { printf 'advanced\t%s\n' "${1:-missing}" >>"$trace"; }
 access_su_setup() { printf 'su-setup\t%s\n' "$1" >>"$trace"; }
 configure_auth_mode() { printf 'legacy-global\n' >>"$trace"; return 1; }
-for choice in 1 2 3 4; do
-  case $choice in 1) mode=password ;; 2) mode=key ;; 3) mode=password_totp ;; 4) mode=key_totp ;; esac
+for choice in 1 2 3 4 5 6; do
+  case $choice in 1) mode=password ;; 2) mode=key ;; 3) mode=password_totp ;; 4) mode=key_totp ;; 5) mode=key_password ;; 6) mode=key_password_totp ;; esac
   : >"$trace"
-  access_auth_menu <<<"$(printf '1\n%s\n' "$choice")" >"$test_dir/output" 2>&1 || fail 'root menu returned failure'
+  access_auth_menu <<<"$(printf '2\n1\n%s\n' "$choice")" >"$test_dir/output" 2>&1 || fail 'root menu returned failure'
   [[ $(<"$trace") == $'profile\troot\t'"$mode" ]] || fail "root mode $choice did not dispatch correctly"
-  grep -Fq '[6]' "$test_dir/output" && fail 'root menu offered ordinary administrator migration'
+  grep -Fq '此处不授予 sudo' "$test_dir/output" || fail 'root profile menu omitted its boundary'
   : >"$trace"
-  access_auth_menu <<<"$(printf '2\n%s\n%s\n' "$fixture_user" "$choice")" >"$test_dir/output" 2>&1 || fail 'ordinary-user menu returned failure'
+  access_auth_menu <<<"$(printf '2\n2\n%s\n%s\n' "$fixture_user" "$choice")" >"$test_dir/output" 2>&1 || fail 'ordinary-user menu returned failure'
   [[ $(<"$trace") == $'profile\t'"$fixture_user"$'\t'"$mode" ]] || fail "ordinary-user mode $choice did not dispatch correctly"
-  grep -Fq '[6]' "$test_dir/output" || fail 'ordinary-user menu omitted administrator migration'
+  grep -Eq '\[(7|8|9|10)\]' "$test_dir/output" && fail 'per-user menu advertised removed migration options'
 done
 
 : >"$trace"
-access_auth_menu < <(printf '2\n%s\n9\n' "$fixture_user") >"$test_dir/output" 2>&1 || fail 'su setup menu returned failure'
-[[ $(<"$trace") == $'su-setup\t'"$fixture_user" ]] || fail 'su setup discarded the selected username'
-grep -Fq '[9] 仅此普通用户可 SSH' "$test_dir/output" || fail 'ordinary-user menu omitted the exclusive SSH and su flow'
-: >"$trace"
-access_auth_menu < <(printf '2\n%s\n10\n' "$fixture_user") >"$test_dir/output" 2>&1 || fail 'standalone triple-factor menu returned failure'
+access_auth_menu < <(printf '2\n2\n%s\n6\n' "$fixture_user") >"$test_dir/output" 2>&1 || fail 'standalone triple-factor menu returned failure'
 [[ $(<"$trace") == $'profile\t'"$fixture_user"$'\tkey_password_totp' ]] || fail 'standalone triple-factor choice configured the wrong mode'
-grep -Fq '[10] 仅配置 SSH：密钥 + 密码 + TOTP（不授予 sudo）' "$test_dir/output" || fail 'standalone triple-factor menu did not explain its permission boundary'
+grep -Fq '此处不授予 sudo' "$test_dir/output" || fail 'standalone triple-factor menu did not explain its permission boundary'
 for choice in 9 10; do
   : >"$trace"
-  access_auth_menu < <(printf '1\n%s\n0\n' "$choice") >"$test_dir/output" 2>&1 || fail 'root ordinary-only option did not return safely'
+  access_auth_menu < <(printf '2\n1\n%s\n0\n' "$choice") >"$test_dir/output" 2>&1 || fail 'removed root option did not return safely'
   [[ ! -s $trace ]] || fail "root invoked ordinary-only option $choice"
   grep -Eq '\[(9|10)\]' "$test_dir/output" && fail 'root menu advertised ordinary-only SSH options'
 done
@@ -139,6 +141,8 @@ done
 access_auth_menu <<EOF >"$test_dir/output" 2>&1 || fail 'retrying invalid menu input failed'
 not-a-choice
 2
+not-a-type
+2
 ../bad-name
 $fixture_user
 not-a-choice
@@ -147,47 +151,50 @@ EOF
 [[ $(<"$trace") == $'profile\t'"$fixture_user"$'\tkey' ]] || fail 'invalid type, username, or mode input did not retry in place'
 [[ $(grep -c '请选择 1、2 或 0' "$test_dir/output") -eq 1 ]] || fail 'invalid user type was not explained once'
 [[ $(grep -c '该账号无法作为此处的普通用户使用' "$test_dir/output") -eq 1 ]] || fail 'invalid username was not rejected before retry'
-[[ $(grep -c '输入无效，请从以下选项中选择' "$test_dir/output") -eq 1 ]] || fail 'invalid mode was not retried in place'
+[[ $(grep -c '输入无效，请从以下选项中选择' "$test_dir/output") -eq 2 ]] || fail 'invalid goal or mode was not retried in place'
 
 : >"$trace"
-access_auth_menu < <(printf '2\n%s\n6\n' "$fixture_user") >"$test_dir/output" 2>&1 || fail 'advanced option returned failure'
-[[ $(<"$trace") == $'advanced\t'"$fixture_user" ]] || fail 'advanced option discarded the selected username'
+access_auth_menu < <(printf '2\n2\n%s\n6\n' "$fixture_user") >"$test_dir/output" 2>&1 || fail 'profile option returned failure'
+[[ $(<"$trace") == $'profile\t'"$fixture_user"$'\tkey_password_totp' ]] || fail 'profile option discarded the selected username'
 
 : >"$trace"
-access_auth_menu <<<'1
-6' >"$test_dir/output" 2>&1 || true
+access_auth_menu <<<'2
+1
+9' >"$test_dir/output" 2>&1 || true
 [[ ! -s $trace ]] || fail 'unadvertised root option launched ordinary-user setup'
-grep -Fq '[6]' "$test_dir/output" && fail 'root menu advertised the advanced option'
+grep -Fq '[9]' "$test_dir/output" && fail 'root menu advertised a removed option'
 
 : >"$trace"
 export VH_ASSUME_YES=1
 access_auth_menu <<<'2
+2
 missinguser
 no' >"$test_dir/output" 2>&1 || fail 'declining creation failed'
-grep -Fq "本机普通用户：$fixture_user" "$test_dir/output" || fail 'existing ordinary users were not listed'
+grep -Fq "$fixture_user：fixture account status" "$test_dir/output" || fail 'existing ordinary users were not listed'
 grep -Fq '未找到用户 missinguser' "$test_dir/output" || fail 'missing account was not explained'
 grep -Fq '单独配置前，该账号沿用现有默认 SSH 规则' "$test_dir/output" || fail 'account creation did not explain inherited login rules'
 [[ ! -s $trace ]] || fail 'declining creation changed an account or configuration'
-printf '2\nmissinguser\n' | access_auth_menu >"$test_dir/output" 2>&1 || fail 'EOF did not cancel user creation'
+printf '2\n2\nmissinguser\n' | access_auth_menu >"$test_dir/output" 2>&1 || fail 'EOF did not cancel user creation'
 [[ ! -s $trace ]] || fail 'EOF created an account when generic confirmation bypass was set'
 access_auth_menu <<<'0' >"$test_dir/output" 2>&1 || true
 [[ ! -s $trace ]] || fail 'canceling user selection changed configuration'
 
 for user in root '../invalid' systemuser remoteuser nssfailure; do
-  access_auth_menu <<<"$(printf '2\n%s\nyes\n2\n' "$user")" >"$test_dir/output" 2>&1 || fail 'invalid selection did not return to menu'
+  access_auth_menu <<<"$(printf '2\n2\n%s\nyes\n2\n' "$user")" >"$test_dir/output" 2>&1 || fail 'invalid selection did not return to menu'
   [[ ! -s $trace ]] || fail "ineligible identity reached user creation: $user"
   grep -Eq '用户名须|普通用户|本地账号|账户数据库' "$test_dir/output" || fail "ineligible identity did not explain rejection: $user"
 done
 
 access_profile_tfa_menu <<<'2
 missinguser
-yes' >"$test_dir/output" 2>&1 || fail 'missing user in [07] did not return to menu'
-grep -Fq '此处只选择已有用户；可到 [06] 创建普通用户' "$test_dir/output" || fail '[07] did not explain how to handle a missing account'
-[[ ! -s $trace ]] || fail '[07] created an account or changed configuration'
+yes' >"$test_dir/output" 2>&1 || fail 'missing user in [06] did not return to menu'
+grep -Fq '此处只选择已有用户；可到 [08] 创建普通用户' "$test_dir/output" || fail '[06] did not explain how to handle a missing account'
+[[ ! -s $trace ]] || fail '[06] created an account or changed configuration'
 
 fixture_uid=12402
 fixture_terminal=0
 access_auth_menu <<<'2
+2
 missinguser
 yes' >"$test_dir/output" 2>&1 || fail 'noninteractive creation did not return to menu'
 grep -Fq '创建用户需要交互终端' "$test_dir/output" || fail 'noninteractive creation was not explained'
@@ -205,6 +212,7 @@ EOF
 [[ $(grep -Fc "粘贴 $fixture_user 的一行 SSH 公钥" "$test_dir/output") -eq 2 ]] || fail 'the key prompt did not repeat after invalid input'
 
 access_auth_menu <<<'2
+2
 createduser
 yes
 0' >"$test_dir/output" 2>&1 || fail 'confirmed account creation failed'
@@ -215,6 +223,7 @@ grep -Fq 'createduser 的 SSH 登录方式' "$test_dir/output" || fail 'the crea
 : >"$trace"
 fixture_uid=12403
 access_auth_menu <<<'2
+2
 seconduser
 yes
 2' >"$test_dir/output" 2>&1 || fail 'new account could not choose SSH mode'
@@ -223,6 +232,7 @@ yes
 : >"$trace"
 fixture_uid=12404
 access_auth_menu <<<'2
+2
 failedpass
 yes
 2' >"$test_dir/output" 2>&1 || fail 'password error did not return to menu'
@@ -232,6 +242,7 @@ grep -Fq '已创建，但未确认可用密码' "$test_dir/output" || fail 'pass
 : >"$trace"
 fixture_uid=12405 fixture_sudo_user=alloweduser
 access_auth_menu <<<'2
+2
 alloweduser
 yes
 2' >"$test_dir/output" 2>&1 || fail 'existing sudo rule did not return to menu'
@@ -241,6 +252,7 @@ grep -Fq '现有 sudo 规则允许该用户使用 sudo' "$test_dir/output" || fa
 : >"$trace"
 fixture_uid=12406
 access_auth_menu <<<'2
+2
 failedadd
 yes
 2' >"$test_dir/output" 2>&1 || fail 'useradd error did not return to menu'
