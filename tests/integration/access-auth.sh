@@ -24,6 +24,9 @@ cleanup() {
   fi
   if ((status != 0)); then
     printf 'FAIL access-auth stage=%s status=%d\n' "$stage" "$status" >&2
+    if [[ -s $work/rollback.log ]]; then
+      cat "$work/rollback.log" >&2
+    fi
     if [[ -s $work/sshd.log ]]; then
       # sshd uses VERBOSE, and all clients and accounts here belong to this fixture.
       # Only include server lifecycle, connection, and error lines in CI output.
@@ -136,7 +139,7 @@ case $1 in
     esac
     ;;
   test-totp-codes) with_lock access_totp_object root "$GA_FILE" legacy ;;
-  test-root-rollback) with_lock change_rollback "$2" ;;
+  test-root-rollback) with_lock change_rollback "$2" >"$work/rollback.log" 2>&1 ;;
 esac
 EOF
 ssh-keygen -q -t ed25519 -N '' -f "$work/hostkey"
