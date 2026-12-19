@@ -158,5 +158,42 @@ printf 'native passwd\n' >"$CHG_DIR/irreversible"
 change_status applied
 change_rollback "$CHG_ID" >/dev/null 2>&1 && { echo 'FAIL password record rollback allowed'; fail=1; }
 
+if ! (
+  export VH_STATE="$T/order-state" VH_CHANGES="$T/order-state/changes"
+  SSHD_CONFIG="$T/order-sshd"
+  date() {
+    if [[ ${1:-} == '+%Y%m%d-%H%M%S' ]]; then
+      cat "$T/order-clock"
+    else
+      command date "$@"
+    fi
+  }
+  sleep() { printf '%s\n' 20990101-000001 >"$T/order-clock"; }
+  printf '%s\n' 20990101-000000 >"$T/order-clock"
+  printf 'original\n' >"$SSHD_CONFIG"
+  change_begin 'Earlier process' >/dev/null || exit 1
+  change_track "$SSHD_CONFIG" || exit 1
+  printf 'older\n' >"$SSHD_CONFIG"
+  change_status confirmed || exit 1
+  earlier_id=20990101-000000-9999999999
+  mv "$CHG_DIR" "$VH_CHANGES/$earlier_id" || exit 1
+  sed -i "s/^ID=.*/ID=$earlier_id/" "$VH_CHANGES/$earlier_id/meta" || exit 1
+  change_begin 'Later process with a smaller PID' >/dev/null || exit 1
+  later_id=$CHG_ID
+  change_track "$SSHD_CONFIG" || exit 1
+  printf 'newer\n' >"$SSHD_CONFIG"
+  change_status confirmed || exit 1
+  [[ $later_id > $earlier_id ]] || exit 1
+  if change_rollback "$earlier_id" >/dev/null 2>&1; then exit 1; fi
+  [[ $(<"$SSHD_CONFIG") == newer ]] || exit 1
+  change_rollback "$later_id" >/dev/null || exit 1
+  [[ $(<"$SSHD_CONFIG") == older ]] || exit 1
+  change_rollback "$earlier_id" >/dev/null || exit 1
+  [[ $(<"$SSHD_CONFIG") == original ]] || exit 1
+); then
+  echo 'FAIL same-second process IDs reversed authentication rollback order'
+  fail=1
+fi
+
 ((fail == 0)) && echo "PASS change-rollback"
 exit $fail

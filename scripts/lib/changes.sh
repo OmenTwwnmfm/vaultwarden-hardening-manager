@@ -9,8 +9,8 @@
 change_begin() { # change_begin 描述 [回滚钩子...]
   change_prune
   CHG_ID="$(date '+%Y%m%d-%H%M%S')-$$"
-  # 同一进程同一秒内多次修改（如连续添加密钥）时避免记录目录重名
-  while [[ -e "$VH_CHANGES/$CHG_ID" ]]; do
+  # 同一秒内的跨进程记录也要分开，避免 PID 字符排序颠倒回滚依赖
+  while [[ -e "$VH_CHANGES/$CHG_ID" ]] || change_ids | grep -E "^${CHG_ID%-*}-[0-9]+$" >/dev/null; do
     sleep 1
     CHG_ID="$(date '+%Y%m%d-%H%M%S')-$$"
   done
