@@ -296,6 +296,8 @@ access_sudo_verify vhmaccess "$ACCESS_GA_FILE"
 restart_sshd
 python3 tests/integration/access-auth.py "$stage" "$work"
 stage='verify-login'
+: >"$record/guard"
+printf '%s\n' "$(($(access_ticks) + 600 * $(getconf CLK_TCK)))" >"$record/access-expires"
 printf '%s\n' vhmaccess >"$record/access-user"
 printf '%s\n' login >"$record/access-phase"
 python3 tests/integration/access-auth.py "$stage" "$work" --change "$CHG_ID"

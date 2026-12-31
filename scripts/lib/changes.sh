@@ -220,14 +220,18 @@ change_rollback() {
 # 与定时器回滚共用同一把记录锁且回滚前在锁内复查状态，确认与回滚不会竞态：
 # 认领先完成则自动回滚取消；回滚先完成则认领失败并提示确认太晚。
 # 返回 0 表示已保存确认状态。
-change_claim_confirmed() {
-  local id=$1 d="$VH_CHANGES/$1" st rc=1
+change_claim_confirmed() { # ID [发起进程的 SECONDS 截止时间]
+  local id=$1 d="$VH_CHANGES/$1" deadline=${2:-} st rc=1
   [[ -d $d ]] || return 1
   exec 7>"$d/.lock" || return 1
   flock -w 60 7 || { exec 7>&-; return 1; }
   st=$(cat "$d/status" 2>/dev/null) || st=""
   case $st in
-    pending) change_write_status "$d" confirmed && rc=0 ;;
+    pending)
+      if [[ -z $deadline ]] || { [[ $deadline =~ ^[0-9]+$ ]] && ((SECONDS < deadline)); }; then
+        change_write_status "$d" confirmed && rc=0
+      fi
+      ;;
     confirmed) rc=0 ;;
   esac
   exec 7>&-
@@ -390,7 +394,7 @@ guard_abort() {
 }
 
 guard_confirm() {
-  if ! change_claim_confirmed "$CHG_ID"; then
+  if ! change_claim_confirmed "$CHG_ID" "${1:-}"; then
     case $(cat "$CHG_DIR/status" 2>/dev/null) in
       rollback_failed) log_err "自动回滚失败，配置可能处于不一致状态，请立即用 VNC 登录检查并在 [26] 重试回滚。" ;;
       rolled_back) log_err "确认太晚，已经自动回滚。" ;;

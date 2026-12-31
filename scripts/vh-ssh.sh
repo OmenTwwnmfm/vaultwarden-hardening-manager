@@ -60,7 +60,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     keys) need_root; with_lock keys_menu ;;
     port) need_root; with_lock change_port ;;
     x11-off) need_root; with_lock disable_x11_forwarding ;;
-    2fa-enable | auth-mode) need_root; with_lock auth_mode_menu ;;
+    2fa-enable | auth-mode) need_root; auth_mode_menu ;;
     2fa-manage) need_root; with_lock tfa_manage ;;
     logins) show_logins ;;
     *) die "未知参数：$1" ;;

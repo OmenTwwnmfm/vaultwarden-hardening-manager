@@ -2,7 +2,7 @@
 import argparse
 import base64
 import codecs
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass
 import hashlib
 import hmac
@@ -350,9 +350,9 @@ def sudo_command(channel, credentials, password_mode="correct", token_mode="corr
         arguments += " -i"
     if invalidate:
         arguments += " -k"
-    channel.sendall(
-        f"sudo {arguments} -- {command}; printf '\\nVHM_SUDO_DONE:%s\\n' \"$?\"\n"
-    )
+    interactive = login and command is None
+    invocation = "sudo -i" if interactive else f"sudo {arguments} -- {command}"
+    channel.sendall(f"{invocation}; printf '\\nVHM_SUDO_DONE:%s\\n' \"$?\"\n")
     pending = ""
     output = ""
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -370,6 +370,10 @@ def sudo_command(channel, credentials, password_mode="correct", token_mode="corr
         result = re.search(r"VHM_SUDO_DONE:([0-9]+)[\r\n]", pending)
         if result:
             return sudo_result(int(result.group(1)), prompts, output)
+        if interactive and re.search(r"# $", pending):
+            channel.sendall("unset HISTFILE; PS1=''; stty -echo; printf '\\nVHM_ROOT:%s\\n' \"$EUID\"\n")
+            wait_marker(channel, "\r\nVHM_ROOT:0\r\n", "sudo -i root shell")
+            return sudo_result(0, prompts, output)
         while True:
             challenge = SUDO_CHALLENGE.search(pending)
             if challenge is None:
@@ -764,6 +768,34 @@ def root_switch_checks(credentials, control, username, ssh_config, original_ssh,
         print(f"PASS access-auth root-switch-{scenario}")
 
 
+def admin_shell_verify(stack, credentials, record, phase, mode, menu=False):
+    marker = record / f"access-verified-{phase}"
+    require(not marker.exists(), "administrator shell verification recorded before login")
+    time.sleep(0.05)
+    transport = positive_login(credentials)
+    stack.callback(transport.close)
+    channel = stack.enter_context(sudo_shell(transport))
+    result = sudo_command(channel, credentials, login=True, command=None, token_account="sudo",
+                          password_account="root" if mode == "root_totp" else credentials["user"])
+    require(result.status == 0 and result.passwords > 0 and (result.tokens > 0) == (mode != "user_password"),
+            "interactive sudo -i missed a required challenge: " + result.detail())
+    require(not marker.exists(), "entering a root shell alone confirmed the phase")
+    if menu:
+        begin_menu(channel, "VHM_AUTO_UPDATE_CHECKED=1 /usr/local/bin/vhm")
+        wait_marker(channel, "请选择：", "administrator main menu", completed=MENU_DONE)
+        channel.sendall("08\n")
+        wait_marker(channel, "[5] 验证本次 SSH 登录和 sudo -i", "administrator verification menu", completed=MENU_DONE)
+        channel.sendall("5\n")
+        wait_marker(channel, "请回到原窗口输入 yes。", "verified administrator menu", completed=MENU_DONE)
+        channel.sendall("0\n0\n")
+    else:
+        begin_menu(channel, "/usr/local/bin/vhm access-verify")
+    require(menu_done(channel, "administrator sudo -i verification") == 0 and marker.is_file(),
+            f"administrator {phase} sudo -i verification failed")
+    check_admin_marker(record, marker)
+    return channel
+
+
 def admin_wizard_verify(credentials, record, phase, mode):
     marker = record / f"access-verified-{phase}"
     require(not marker.exists(), "administrator verification was recorded before the new login")
@@ -781,6 +813,10 @@ def admin_wizard_verify(credentials, record, phase, mode):
                     f"administrator {phase} real SSH and sudo verification failed: " + result.detail())
     finally:
         transport.close()
+    check_admin_marker(record, marker)
+
+
+def check_admin_marker(record, marker):
     content = marker.read_text().strip()
     cutoff = int((record / "access-cutoff").read_text())
     require(re.fullmatch(r"[0-9]+:[0-9]+", content) and int(content.split(":", 1)[1]) > cutoff,
@@ -831,25 +867,31 @@ def admin_wizard_checks(credentials):
                         "administrator wizard recorded the wrong migration or sudo mode")
                 legacy_login(credentials, "root", True)
                 legacy_login(credentials, "root", True, password=True)
-                if scenario != "unverified":
-                    admin_wizard_verify(credentials, record, "login", mode)
-                control.sendall("yes\n")
-                if scenario != "unverified":
-                    wait_marker(control, "输入 yes 确认关闭 root SSH，其他输入取消：", "administrator cutover confirmation", completed=MENU_DONE)
-                    legacy_login(credentials, "root", True)
-                    control.sendall("no\n" if scenario == "declined-cutover" else "yes\n")
-                    if scenario != "declined-cutover":
-                        require(root_phase(control, "final") == change,
-                                "administrator wizard changed transaction between verification phases")
-                        managed_sudo_mode_checks(credentials, "root_totp", final=True)
-                        if scenario == "confirmed":
-                            admin_wizard_verify(credentials, record, "final", mode)
-                            control.sendall("yes\n")
+                with ExitStack() as sessions:
+                    if scenario == "confirmed":
+                        first = admin_shell_verify(sessions, credentials, record, "login", mode)
+                    elif scenario != "unverified":
+                        admin_wizard_verify(credentials, record, "login", mode)
+                    control.sendall("yes\n")
+                    if scenario != "unverified":
+                        wait_marker(control, "输入 yes 确认关闭 root SSH，其他输入取消：", "administrator cutover confirmation", completed=MENU_DONE)
+                        legacy_login(credentials, "root", True)
+                        control.sendall("no\n" if scenario == "declined-cutover" else "yes\n")
+                        if scenario != "declined-cutover":
+                            require(root_phase(control, "final") == change,
+                                    "administrator wizard changed transaction between verification phases")
+                            managed_sudo_mode_checks(credentials, mode, final=True)
+                            if scenario == "confirmed":
+                                begin_menu(first, "/usr/local/bin/vhm access-verify")
+                                require(menu_done(first, "reused root shell") != 0 and not (record / "access-verified-final").exists(),
+                                        "first-phase sudo -i shell verified the final phase")
+                                admin_shell_verify(sessions, credentials, record, "final", mode, menu=True)
+                                control.sendall("yes\n")
                 status = menu_done(control, f"administrator {mode} {scenario} result", timeout=seconds + 15)
                 if scenario == "confirmed":
                     require(status == 0 and (record / "status").read_text().strip() == "confirmed",
                             "administrator wizard did not commit both verified phases")
-                    managed_sudo_mode_checks(credentials, "root_totp", final=True)
+                    managed_sudo_mode_checks(credentials, mode, final=True)
                     if mode == "root_totp":
                         password_menu_check(credentials, control, "root", "lock", expected=False)
                         for purpose in ("ssh", "sudo"):

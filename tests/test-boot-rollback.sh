@@ -22,8 +22,9 @@ printf 'c0\n' >"$T/c.conf"
 printf 'd0\n' >"$T/d.conf"
 
 guarded=$(new_change "$T/a.conf" a1 guard)
+change_claim_confirmed "$guarded" "$SECONDS" && { echo 'FAIL 超时后仍能认领变更'; fail=1; }
 confirmed=$(new_change "$T/b.conf" b1 guard)
-change_claim_confirmed "$confirmed" || { echo "FAIL 认领确认失败"; fail=1; }
+change_claim_confirmed "$confirmed" "$((SECONDS + 30))" || { echo "FAIL 认领确认失败"; fail=1; }
 unguarded=$(new_change "$T/c.conf" c1)
 overlap_old=$(new_change "$T/d.conf" d1 guard)
 overlap_new=$(new_change "$T/d.conf" d2)

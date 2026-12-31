@@ -244,6 +244,6 @@ access_su_setup() (
     guard_abort
     return "$rc"
   fi
-  guard_confirm || return 1
+  guard_confirm "$ACCESS_DEADLINE" || return 1
   log_ok "仅 $user 可通过 SSH 三因素登录；该用户无 sudo；可使用目标密码 su - $target。恢复入口请在 [26] 回滚。"
 )

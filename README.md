@@ -10,7 +10,7 @@
 ![Panel](https://img.shields.io/badge/panel-1Panel-1677ff)
 ![SSH](https://img.shields.io/badge/ssh-password%20%7C%20key%20%7C%20TOTP-16a34a)
 ![Protection](https://img.shields.io/badge/protection-Fail2Ban-dc2626)
-![Version](https://img.shields.io/badge/version-0.9.0-blue)
+![Version](https://img.shields.io/badge/version-0.9.1-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/actions/workflows/ci.yml/badge.svg)
 
@@ -26,7 +26,7 @@
 
 1Panel 继续负责部署、HTTPS 证书和反向代理；`vhm` 负责安全加固和 Vaultwarden 应用设置；兄弟项目 [vaultwarden-backup-manager](https://github.com/OmenTwwnmfm/vaultwarden-backup-manager)（`vbm`）负责备份与恢复。修改 Vaultwarden 前，`vhm` 只会提醒你前往 `vbm` 手动备份，不会自动调用备份任务。
 
-**`v0.9.0` 新增 sudo-rs 显式切换、独立密码/密钥/TOTP 管理和管理员向导。** 双机回归、逐文件 ShellCheck、真实隔离认证、内核端口、独立 Vaultwarden 集成和操作者执行的整机重启验收均已通过。验收范围与隔离环境边界见[安全与影响说明](docs/安全与影响说明.md#v090-验收进度2026-12-19)，正式版本与 CI 状态见 [GitHub Releases](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/releases) 和 [Actions](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/actions)。源码更新仍默认验证提交、正式版本标签和发布链，存量安装请先按[维护者签名](docs/维护者签名.md)安装源码树外的信任文件。发现更新后仍须输入 `yes` 才应用。详见[更新日志](CHANGELOG.md)；[本地审查记录](docs/v0.9.0-local-review.md)保留初次静态审查时的历史状态。
+**`v0.9.1` 修复 OpenSSH 10.5 下管理员迁移无法识别新登录、验证窗口遇到退出码 75 的问题。** 新连接中执行 `sudo -i` 后，可运行 `vhm access-verify` 或进入 `vhm → [08] → [5]`。详见[管理员向导](docs/使用手册.md#43-管理员方案四步向导)、[安全与影响说明](docs/安全与影响说明.md)和[更新日志](CHANGELOG.md)。正式版本与 CI 状态见 [GitHub Releases](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/releases) 和 [Actions](https://github.com/OmenTwwnmfm/vaultwarden-hardening-manager/actions)。源码更新默认验证提交、正式版本标签和发布链，存量安装请先按[维护者签名](docs/维护者签名.md)安装源码树外的信任文件。发现更新后仍须输入 `yes` 才应用。
 
 ## 快速开始
 
@@ -48,7 +48,7 @@ sudo bash ./run.sh
 
 ## 主菜单预览
 
-![vhm v0.9.0 主菜单示例，由真实菜单渲染器生成，包含八类管理功能和 28 个操作，非测试证据](docs/menu-preview.svg)
+![vhm v0.9.1 主菜单示例，由真实菜单渲染器生成，包含八类管理功能和 28 个操作，非测试证据](docs/menu-preview.svg)
 
 上图直接使用当前 `VERSION` 与 `render_menu()` 自动生成，菜单编号为 `[01]`–`[28]`，不需要提供服务器截图。顶部的 `demo` 用户、端口及服务状态均为演示数据，不是服务器测试结果。旧 PNG 仅作历史素材，不代表新版菜单。下表列出八类菜单。
 
@@ -109,7 +109,7 @@ sudo bash ./run.sh
 - `[08]` 按目标提供四个入口：管理员方案、配置某用户 SSH、只读检查、回滚。管理员向导四步选择账号、SSH 认证、sudo 认证并汇总确认；新账号须真正确认创建和设置密码，已有授权不重复添加。
 - `[08] → [2]` 独立配置六种 SSH 模式：密码、密钥、密码 + TOTP、密钥 + TOTP、密钥 + 密码、密钥 + 密码 + TOTP；只影响所选用户，不授权 sudo、不关闭其他账号 SSH。分用户 Match 和 AllowUsers 集中写在 SSH 主配置末尾，不新增认证 drop-in。
 - 管理员方案默认 SSH 三因素、sudo 验 root 密码 + root TOTP；也可选择登录用户密码 + 独立 sudo TOTP，或只验登录用户密码。SSH 与 sudo 分别绑定，不复用新种子；旧版共享绑定仍兼容管理，不能静默改变模式。
-- 管理员迁移先保留 root 入口，必须在新 SSH 中直接运行验证命令，回原窗口确认后，再单独输入 yes 关闭 root SSH 并限制为唯一用户；最终再建一条新连接验证。root 口令模式还在 su / su-l 的 PAM 前置规则中禁止所有非 root 调用者使用 su（也禁止切换非 root 账户），且不能锁 root 密码。Ubuntu 26.04 隔离认证环境的 sudo-rs su / su-l 已验证，其他实现须另行核对。
+- 管理员迁移先保留 root 入口。在新 SSH 中执行 `sudo -i` 和 `vhm access-verify`，看到成功提示后回原窗口输入 `yes`。另一次确认才关闭 root SSH 并限制为唯一用户。切换后须再建一条新连接，重复验证并回原窗口确认。root 口令模式还在 su / su-l 的 PAM 前置规则中禁止所有非 root 调用者使用 su（也禁止切换非 root 账户），且不能锁 root 密码。
 - 向导第 3 步高级选项保留「无 sudo + su」三因素唯一入口，使用原有 su 策略，不修改 su PAM。详见[使用手册](docs/使用手册.md#47-高级无-sudo--su-方案)。
 - 该方案的每次新 sudo 提权调用都重新验证账户密码和 TOTP，`timestamp_timeout=0` 关闭缓存。已打开的 root shell、root 权限程序和 vhm 菜单内的操作不会逐条重新认证；需要每条命令都受控时，还需单独设计 sudo 命令授权范围。
 - 使用 `libpam-google-authenticator`，支持 Google Authenticator、Microsoft Authenticator、2FAS 等任意 TOTP 验证器。

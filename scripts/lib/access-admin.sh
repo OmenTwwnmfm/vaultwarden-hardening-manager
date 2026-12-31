@@ -71,7 +71,7 @@ access_admin_wizard() {
   title '管理员方案 4/4：确认执行'
   echo "用户：$user；SSH：$(auth_mode_label "$ssh_mode")；sudo：$(access_sudo_mode_label "$sudo_mode")"
   echo '依次检查经典 sudo、按需单独授予 sudo、分别绑定 SSH / sudo TOTP。未设密码时先引导设置。'
-  echo '必须保留旧窗口和 VPS 控制台。先验证新 SSH + 直接 sudo，再单独确认禁 root SSH / 限制 AllowUsers。'
+  echo '保留旧窗口和 VPS 控制台。先在新 SSH 连接中用 sudo -i 验证，再单独确认关闭 root SSH / 限制 AllowUsers，之后再次新建连接验证。'
   echo '取消会回滚本次认证迁移；已完成的软件安装、密码和独立 sudo 授权不会自动撤销，记录见 [26]。'
   [[ $sudo_mode != root_totp ]] || echo 'root 口令模式还会禁止所有非 root 调用者使用 su / su-l（包括切换非 root 账户）；root 口令不得锁定。'
   VH_ASSUME_YES=0 confirm_yes '输入 yes 开始，0 返回' || return "$(_ssh_input_status "$?" 0)"
@@ -196,7 +196,7 @@ access_setup() (
     guard_abort
     return "$rc"
   fi
-  guard_confirm || return 1
+  guard_confirm "$ACCESS_DEADLINE" || return 1
   log_ok "完成：仅 $user 可 SSH；sudo $(access_sudo_mode_label "$sudo_mode")；恢复见 [26] 变更 $CHG_ID。"
   if [[ $sudo_mode == root_totp ]]; then
     echo 'root 口令和 sudo TOTP 恢复码请分别离线保存；禁止锁 root。普通用户 su 已禁用（su / su-l PAM）。'

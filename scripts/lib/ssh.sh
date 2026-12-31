@@ -42,8 +42,8 @@ ssh_login_user() {
   fi
 }
 
-_ssh_login_identity() { # [预期用户名 UID]；传入时返回 sshd-pid:start-ticks
-  python3 - "$1" "$2" 2>/dev/null <<'PY'
+_ssh_login_identity() { # [预期用户名 UID [sudo-i]]；验收返回每条连接独有的监控进程 PID:启动时钟
+  python3 - "$1" "$2" "${3:-}" 2>/dev/null <<'PY'
 import os
 import pwd
 import re
@@ -51,58 +51,92 @@ import stat
 import sys
 
 title = re.compile(rb'(sshd(?:-session)?): ([A-Za-z0-9_][A-Za-z0-9_.-]{0,63}\$?)(?:@(?:notty|pts/[0-9]+(?:,pts/[0-9]+)*))?')
-expected = sys.argv[1:]
+expected = sys.argv[1:3]
+login_shell = sys.argv[3:] == ['sudo-i']
+
+
+def process(path):
+    with open(path + '/status', encoding='ascii', errors='replace') as stream:
+        status = dict(line.split(':', 1) for line in stream if ':' in line)
+    return int(status['PPid']), tuple(map(int, status['Uid'].split()[:2]))
+
+
+def arguments(path):
+    with open(path + '/cmdline', 'rb') as stream:
+        raw = stream.read(4097)
+    if not raw.endswith(b'\0') or len(raw) > 4096:
+        raise ValueError('invalid process title')
+    return raw.rstrip(b'\0').split(b'\0')
+
+
+def trusted(path):
+    info = os.stat(path + '/exe')
+    return stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
+
+
+def sudo_login(chain, uid):
+    # sudo 的 use_pty 可在调用者与登录 shell 之间多保留一个监控进程。
+    for index, (path, ids) in enumerate(chain):
+        if not os.path.samefile(path + '/exe', '/usr/bin/sudo'):
+            continue
+        if index == 0:
+            return False
+        shell, shell_ids = chain[index - 1]
+        if (shell_ids != (0, 0) or not os.path.samefile(shell + '/exe', pwd.getpwnam('root').pw_shell)
+                or not arguments(shell)[0].startswith(b'-')):
+            return False
+        for current, identity in chain[index:index + 2]:
+            if not os.path.samefile(current + '/exe', '/usr/bin/sudo'):
+                break
+            if not trusted(current) or identity not in ((0, 0), (uid, 0)):
+                return False
+            index += 1
+        caller = chain[index][1]
+        options = arguments(chain[index - 1][0])[1:]
+        return caller == (uid, uid) and options in ([b'-i'], [b'-k', b'-i'], [b'-i', b'-k'], [b'-ki'], [b'-ik'])
+    return False
+
+
 pid = os.getppid()
 seen = set()
-while pid > 1 and pid not in seen and len(seen) < 128:
-    seen.add(pid)
-    path = f'/proc/{pid}'
-    try:
-        with open(path + '/status', encoding='ascii', errors='replace') as stream:
-            status = dict(line.split(':', 1) for line in stream if ':' in line)
-        pid = int(status['PPid'])
+chain = []
+try:
+    while pid > 1 and pid not in seen and len(seen) < 128:
+        seen.add(pid)
+        path = f'/proc/{pid}'
+        pid, ids = process(path)
+        chain.append((path, ids))
         executable = re.sub(r' \(deleted\)$', '', os.path.basename(os.readlink(path + '/exe')))
         if executable not in ('sshd', 'sshd-session'):
             continue
-        binary = os.stat(path + '/exe')
-        if not stat.S_ISREG(binary.st_mode) or binary.st_uid != 0 or binary.st_mode & 0o022:
-            continue
-        with open(path + '/cmdline', 'rb') as stream:
-            command, separator, _ = stream.read(2048).partition(b'\0')
-        match = title.fullmatch(command.rstrip(b' ')) if separator else None
-        if not match:
-            continue
+        match = title.fullmatch(arguments(path)[0].rstrip(b' '))
+        if not match or not trusted(path):
+            sys.exit(1)
         program, username = (value.decode('ascii') for value in match.groups())
-        if program != executable:
-            continue
-        real_uid, effective_uid = map(int, status['Uid'].split()[:2])
         account = pwd.getpwnam(username)
-        if account.pw_name != username or account.pw_uid != real_uid or real_uid != effective_uid:
-            continue
-        if real_uid != 0:
-            try:
-                monitor = f'/proc/{pid}'
-                with open(monitor + '/status', encoding='ascii', errors='replace') as stream:
-                    monitor_status = dict(line.split(':', 1) for line in stream if ':' in line)
-                with open(monitor + '/cmdline', 'rb') as stream:
-                    monitor_command, monitor_separator, _ = stream.read(2048).partition(b'\0')
-                if (list(map(int, monitor_status['Uid'].split()[:2])) != [0, 0] or
-                        not os.path.samefile(path + '/exe', monitor + '/exe') or not monitor_separator or
-                        monitor_command.rstrip(b' ') != f'{program}: {username} [priv]'.encode('ascii')):
-                    sys.exit(1)
-            except (OSError, IndexError, KeyError, ValueError):
+        uid = account.pw_uid
+        if program != executable or account.pw_name != username or ids != (uid, uid):
+            sys.exit(1)
+        if uid != 0:
+            monitor = f'/proc/{pid}'
+            names = (f'{program}: {username} [priv]', f'{program}: {username} [postauth]')
+            if (process(monitor)[1] != (0, 0) or not os.path.samefile(path + '/exe', monitor + '/exe')
+                    or arguments(monitor)[0].rstrip(b' ').decode('ascii') not in names):
                 sys.exit(1)
-        if expected[0]:
-            if expected != [username, str(real_uid)]:
-                sys.exit(1)
-            with open(path + '/stat', encoding='ascii', errors='replace') as stream:
-                started = stream.read().rsplit(')', 1)[1].split()[19]
-            print(f'{path.rsplit("/", 1)[1]}:{int(started)}')
-        else:
+        if not expected[0]:
             print(username)
+            sys.exit(0)
+        if not uid or expected != [username, str(uid)]:
+            sys.exit(1)
+        if login_shell and not sudo_login(chain, uid):
+            sys.exit(2)
+        # 监控进程早于认证和终端创建；阶段开始前已建立的连接不能凭新开终端通过。
+        with open(monitor + '/stat', encoding='ascii', errors='replace') as stream:
+            started = stream.read().rsplit(')', 1)[1].split()[19]
+        print(f'{pid}:{int(started)}')
         sys.exit(0)
-    except (OSError, IndexError, KeyError, ValueError):
-        continue
+except (OSError, IndexError, KeyError, ValueError):
+    pass
 sys.exit(1)
 PY
 }

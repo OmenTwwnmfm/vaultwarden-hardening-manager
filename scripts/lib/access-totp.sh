@@ -74,7 +74,7 @@ access_totp_rebind() (
       return "$rc"
     }
   fi
-  guard_confirm
+  guard_confirm "$ACCESS_DEADLINE"
 )
 
 access_totp_object() (

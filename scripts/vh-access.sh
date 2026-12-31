@@ -202,7 +202,7 @@ access_choose_user() {
             0) printf '%s\n' "$user"; return 0 ;;
             2)
               if [[ $action == create ]]; then
-                access_create_user "$user" >&2 || return "$(_ssh_input_status "$?" 1)"
+                (with_lock access_create_user "$user") >&2 || return "$(_ssh_input_status "$?" 1)"
                 printf '%s\n' "$user"
                 return 0
               fi
@@ -300,7 +300,7 @@ access_profile_configure() (
   fi
   if access_profile_expect "$user" "$mode" "$ACCESS_KEY_FILE" &&
     test_ssh_change "ssh -o ControlMaster=no -o ControlPath=none -p $(cur_ports | head -n1) $user@$(server_ip)" &&
-    guard_confirm; then :; else
+    guard_confirm "$ACCESS_DEADLINE"; then :; else
     local rc=$?
     guard_abort
     return "$rc"
@@ -309,6 +309,17 @@ access_profile_configure() (
 )
 
 access_auth_menu() {
+  local pending id phase choice
+  # 原窗口在迁移中持有修改锁。新窗口只验证当前阶段，不能重入向导。
+  if pending=$(access_pending_admin); then
+    read -r id phase <<<"$pending"
+    title "[08] 管理员迁移 $id（$phase）"
+    echo '  [5] 验证本次 SSH 登录和 sudo -i    [0] 返回'
+    choice=$(read_choice '请选择：' '0 5') || return "$(_ssh_input_status "$?" 0)"
+    [[ $choice == 5 ]] || return 0
+    access_verify "$id" "$phase"
+    return "$?"
+  fi
   menu_loop access_auth_menu_step
 }
 
@@ -321,7 +332,7 @@ access_auth_menu_step() {
   echo '  [3] 验证当前配置          [4] 回滚到配置前    [0] 返回'
   choice=$(read_choice '请选择：' '0 1 2 3 4') || return "$(_ssh_input_status "$?" 0)"
   case $choice in
-    1) access_admin_wizard ;;
+    1) (with_lock access_admin_wizard) ;;
     2)
       user=$(access_choose_user create) || return "$(_ssh_input_status "$?" 0)"
       menu_loop access_user_auth_menu "$user"
@@ -332,7 +343,7 @@ access_auth_menu_step() {
 }
 
 access_user_auth_menu() {
-  local user=$1 choice
+  local user=$1 choice mode
   title "$user 的 SSH 登录方式"
   access_status_user "$user"
   echo '  [1] 密码登录（不建议）'
@@ -344,13 +355,15 @@ access_user_auth_menu() {
   echo '  [0] 返回'
   choice=$(read_choice '请选择：' '0 1 2 3 4 5 6') || return "$(_ssh_input_status "$?" 0)"
   case $choice in
-    1) access_profile_configure "$user" password ;;
-    2) access_profile_configure "$user" key ;;
-    3) access_profile_configure "$user" password_totp ;;
-    4) access_profile_configure "$user" key_totp ;;
-    5) access_profile_configure "$user" key_password ;;
-    6) access_profile_configure "$user" key_password_totp ;;
+    1) mode=password ;;
+    2) mode=key ;;
+    3) mode=password_totp ;;
+    4) mode=key_totp ;;
+    5) mode=key_password ;;
+    6) mode=key_password_totp ;;
+    *) return 0 ;;
   esac
+  (with_lock access_profile_configure "$user" "$mode")
 }
 
 access_profile_tfa_menu() {
@@ -382,17 +395,44 @@ access_profile_tfa_user_menu() (
   access_totp_object "$user" "$ACCESS_GA_FILE" ssh
 )
 
-access_session() { _ssh_login_identity "$1" "$2"; }
+access_session() { _ssh_login_identity "$@"; }
 
-access_ticks() { python3 -c 'import os; print(int(float(open("/proc/uptime").read().split()[0]) * os.sysconf("SC_CLK_TCK")))'; }
+access_ticks() { python3 -c 'import os, time; print(int(time.clock_gettime(time.CLOCK_BOOTTIME) * os.sysconf("SC_CLK_TCK")))'; }
+
+access_phase_open() {
+  local dir=$1 phase=$2 cutoff=$3 expires now
+  [[ $cutoff =~ ^[0-9]+$ && -f $dir/guard && $(cat "$dir/status") == pending &&
+    $(cat "$dir/access-phase") == "$phase" && $(cat "$dir/access-cutoff") == "$cutoff" ]] || return 1
+  expires=$(cat "$dir/access-expires") && now=$(access_ticks) || return 1
+  [[ $expires =~ ^[0-9]+$ && $now =~ ^[0-9]+$ ]] && ((now >= cutoff && now < expires))
+}
+
+access_pending_admin() {
+  local id dir phase user cutoff
+  id=$(access_admin_setting ACCESS_CHANGE) && [[ $id =~ ^[0-9]{8}-[0-9]{6}-[0-9]+$ ]] || return 1
+  dir="$VH_CHANGES/$id"
+  [[ -f $dir/access-kind && $(cat "$dir/access-kind") == admin && -f $dir/access-phase ]] || return 1
+  user=$(access_user) && [[ $(cat "$dir/access-user") == "$user" ]] || return 1
+  phase=$(cat "$dir/access-phase") && [[ $phase =~ ^(login|final)$ ]] || return 1
+  cutoff=$(cat "$dir/access-cutoff") && access_phase_open "$dir" "$phase" "$cutoff" || return 1
+  printf '%s %s\n' "$id" "$phase"
+}
 
 access_verify() {
-  local id=${1:-} phase=${2:-} dir user session cutoff kind=strong target command
+  local id=${1:-} phase=${2:-} dir user session cutoff kind=strong target command pending mode='' rc
   need_root
+  if (($# == 0)); then
+    pending=$(access_pending_admin) || { log_err '当前没有等待验证的管理员迁移，请核对原窗口的阶段和剩余时间。'; return 1; }
+    read -r id phase <<<"$pending"
+  elif (($# != 2)); then
+    log_err '用法：vhm access-verify [变更ID 阶段]'
+    return 1
+  fi
   [[ $id =~ ^[0-9]{8}-[0-9]{6}-[0-9]+$ && $phase =~ ^(login|final)$ ]] || { log_err "无效的迁移验证参数"; return 1; }
   dir="$VH_CHANGES/$id"
-  [[ -f $dir/access-user && -f $dir/access-phase && $(cat "$dir/status" 2>/dev/null) == pending && $(cat "$dir/access-phase") == "$phase" ]] || { log_err "此迁移阶段已结束或尚未开始"; return 1; }
-  user=$(cat "$dir/access-user")
+  access_safe_path "$dir" && [[ -f $dir/access-user && -f $dir/access-phase ]] &&
+    cutoff=$(cat "$dir/access-cutoff") && access_phase_open "$dir" "$phase" "$cutoff" || { log_err '此迁移阶段已结束、超时或尚未开始。'; return 1; }
+  user=$(cat "$dir/access-user") || return 1
   access_set_user "$user" || return 1
   if [[ -f $dir/access-kind ]]; then kind=$(cat "$dir/access-kind") || return 1; fi
   if [[ $kind == su ]]; then
@@ -405,12 +445,22 @@ access_verify() {
     command=$(access_su_command "$target" "$id" "$phase")
     access_su_session "$user" "$ACCESS_UID" "$target" "$command" || { log_err '必须从所选普通用户的新 SSH 连接直接执行所示 su 命令，输入目标账户密码完成提权'; return 1; }
   else
-    [[ ${SUDO_USER:-} == "$user" && ${SUDO_UID:-} == "$ACCESS_UID" ]] || { log_err "必须在新 SSH 会话中由 $user 直接执行所示 sudo 命令"; return 1; }
-    [[ ${SUDO_COMMAND:-} == "/usr/local/bin/vhm access-verify $id $phase" ]] || { log_err '请直接执行向导给出的 sudo vhm access-verify 命令，不要从已打开的 root shell 验证'; return 1; }
+    [[ ${SUDO_USER:-} == "$user" && ${SUDO_UID:-} == "$ACCESS_UID" ]] || { log_err "必须在新 SSH 会话中由 $user 执行向导所示的 sudo 命令。"; return 1; }
+    if [[ ${SUDO_COMMAND:-} != "/usr/local/bin/vhm access-verify $id $phase" ]]; then
+      [[ $kind == admin && $(access_pending_admin) == "$id $phase" ]] || { log_err '请直接执行向导给出的 sudo vhm access-verify 命令。'; return 1; }
+      mode=sudo-i
+    fi
   fi
-  session=$(access_session "$user" "$ACCESS_UID") || { log_err "无法确认来自该用户的新 SSH 会话，请勿从 root shell 或复用连接执行"; return 1; }
-  cutoff=$(cat "$dir/access-cutoff") || return 1
-  [[ $cutoff =~ ^[0-9]+$ && ${session##*:} -gt $cutoff ]] || { log_err "请关闭连接复用，建立本阶段开始后的新 SSH 连接"; return 1; }
+  session=$(access_session "$user" "$ACCESS_UID" "$mode") || {
+    rc=$?
+    if [[ $mode == sudo-i && $rc == 2 ]]; then
+      log_err "无法确认 sudo -i 登录，请在 $user 的新 SSH 终端运行 sudo -i，再执行 vhm access-verify。"
+    else
+      log_err "无法确认来自该用户的新 SSH 会话：请核对 $user 的 SSH 登录身份和 sshd 进程链。"
+    fi
+    return 1
+  }
+  [[ $session =~ ^[1-9][0-9]*:[0-9]+$ && ${session##*:} -gt $cutoff ]] || { log_err "请关闭连接复用，建立本阶段开始后的新 SSH 连接"; return 1; }
   case $kind in
     admin) access_admin_verify "$dir" "$user" "$phase" || return 1 ;;
     strong)
@@ -427,26 +477,44 @@ access_verify() {
   [[ $phase != final ]] || access_root_ssh_closed || return 1
   (
     exec 7>"$dir/.lock" && flock -w 5 7 || exit 1
-    [[ $(cat "$dir/status") == pending && $(cat "$dir/access-phase") == "$phase" && $(cat "$dir/access-cutoff") == "$cutoff" ]] || exit 1
+    access_phase_open "$dir" "$phase" "$cutoff" && [[ $(cat "$dir/access-user") == "$user" ]] || exit 1
     printf '%s\n' "$session" | access_write "$dir/access-verified-$phase" 600
   ) || { log_err '迁移阶段已结束，请回到原窗口。'; return 1; }
   if [[ $kind == su ]]; then
     log_ok '普通用户的新 SSH 会话和 su 提权已验证，请回到原窗口继续'
   else
-    log_ok "普通用户的新 SSH 会话和 sudo 调用已验证，请回到原窗口继续"
+    log_ok "$user 的新 SSH 会话和 sudo 提权已验证（$phase），请回到原窗口输入 yes。"
   fi
 }
 
+access_prepare_phase() (
+  local phase=$1 user=$2 deadline=$3 remaining cutoff hz expires
+  exec 7>"$CHG_DIR/.lock" && flock -w 5 7 || return 1
+  remaining=$((deadline - SECONDS))
+  [[ -f $CHG_DIR/guard && $(cat "$CHG_DIR/status") == pending ]] && ((remaining > 0)) || return 1
+  cutoff=$(access_ticks) && [[ $cutoff =~ ^[0-9]+$ ]] || return 1
+  # 两阶段共用同一截止时间。先写入边界，最后发布可验证的阶段名。
+  if [[ -e $CHG_DIR/access-expires ]]; then
+    expires=$(cat "$CHG_DIR/access-expires") || return 1
+    [[ $expires =~ ^[0-9]+$ ]] && ((cutoff < expires)) || return 1
+  else
+    hz=$(getconf CLK_TCK) && [[ $hz =~ ^[1-9][0-9]*$ ]] || return 1
+    printf '%s\n' "$((cutoff + remaining * hz))" | access_write "$CHG_DIR/access-expires" 600 || return 1
+  fi
+  printf '%s\n' "$user" | access_write "$CHG_DIR/access-user" 600 &&
+    printf '%s\n' "$cutoff" | access_write "$CHG_DIR/access-cutoff" 600 &&
+    printf '%s\n' "$phase" | access_write "$CHG_DIR/access-phase" 600 || return 1
+  printf '%s\n' "$cutoff"
+)
+
 access_wait_verify() {
-  local phase=$1 kind=${2:-strong} ans user=$ACCESS_USER port remaining rc
+  local phase=$1 kind=${2:-strong} ans user=$ACCESS_USER port remaining rc cutoff proof
   # shellcheck disable=SC2031
   [[ -n ${ACCESS_DEADLINE:-} ]] || ACCESS_DEADLINE=$((SECONDS + GUARD_SECONDS))
   remaining=$((ACCESS_DEADLINE - SECONDS))
   ((remaining > 0)) || { log_err '迁移保护时间已到，正在回滚'; return 1; }
   port=$(cur_ports | head -n1)
-  printf '%s\n' "$user" >"$CHG_DIR/access-user" &&
-    access_ticks >"$CHG_DIR/access-cutoff" &&
-    printf '%s\n' "$phase" | access_write "$CHG_DIR/access-phase" 600 || return 1
+  cutoff=$(access_prepare_phase "$phase" "$user" "$ACCESS_DEADLINE") || return 1
   echo
   echo "保持本窗口；另开一个新的 SSH 连接（禁用连接复用）："
   echo "  ssh -o ControlMaster=no -o ControlPath=none -p $port $user@$(server_ip)"
@@ -464,8 +532,22 @@ access_wait_verify() {
     echo '请直接运行上面的 sudo 命令，不要先进入 root shell。'
   elif [[ $kind == admin ]]; then
     echo "SSH：$(auth_mode_label "$(cat "$CHG_DIR/access-ssh-mode")")；sudo：$(access_sudo_mode_label "$(cat "$CHG_DIR/access-sudo-mode")")"
+    if [[ $(access_admin_setting ACCESS_CHANGE) == "$CHG_ID" ]]; then
+      if [[ $phase == final ]]; then
+        echo '第二阶段：root SSH 已关闭。请再次新建连接，第一阶段的窗口不能用于本次验证。'
+      else
+        echo '第一阶段：验证成功后，原窗口会单独询问是否关闭 root SSH。'
+      fi
+      echo '新窗口依次执行：'
+      echo '  sudo -i'
+      echo '  vhm access-verify'
+      echo '也可在 sudo -i 后运行 vhm，选择 [08] → [5] 验证。'
+      echo '或者在普通用户终端直接执行：'
+    else
+      echo '请在新登录的普通用户终端直接执行：'
+    fi
     echo "  sudo -k /usr/local/bin/vhm access-verify $CHG_ID $phase"
-    echo '必须由新 SSH 连接直接执行，不要从既有 root shell 验证；独立 sudo TOTP 不同于 SSH TOTP。'
+    [[ $(cat "$CHG_DIR/access-sudo-mode") == user_password ]] || echo 'sudo TOTP 与 SSH TOTP 分开绑定，请使用对应的验证码。'
   else
     echo "依次通过公钥、账户密码和动态验证码，然后直接执行："
     echo "  sudo /usr/local/bin/vhm access-verify $CHG_ID $phase"
@@ -491,7 +573,9 @@ access_wait_verify() {
     else
       read -r -t "$remaining" -p '新窗口验证完成后输入 yes（其他输入回滚）: ' ans || ans=''
     fi
-    if [[ ${ans,,} == yes && -s $CHG_DIR/access-verified-$phase && $(cat "$CHG_DIR/status") == pending ]] && ((SECONDS < ACCESS_DEADLINE)); then
+    if [[ ${ans,,} == yes && -f $CHG_DIR/access-verified-$phase ]] &&
+      proof=$(cat "$CHG_DIR/access-verified-$phase") && [[ $proof =~ ^[1-9][0-9]*:[0-9]+$ && ${proof##*:} -gt $cutoff ]] &&
+      access_phase_open "$CHG_DIR" "$phase" "$cutoff" && ((SECONDS < ACCESS_DEADLINE)); then
       return 0
     fi
     if [[ ${VH_MENU_MODE:-0} != 1 ]]; then
@@ -547,7 +631,7 @@ access_disable_root_menu() (
     guard_abort
     return "$rc"
   fi
-  guard_confirm || return 1
+  guard_confirm "$ACCESS_DEADLINE" || return 1
   log_ok "root SSH 已关闭；$user 的新 SSH 连接和 sudo 已验证。可在 [26] 回滚。"
 )
 
@@ -580,7 +664,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     setup) need_root; with_lock access_admin_wizard ;;
     passwords) need_root; with_lock access_password_menu ;;
     keys-menu) need_root; with_lock access_keys_menu ;;
-    auth-menu) need_root; with_lock access_auth_menu ;;
+    auth-menu) need_root; access_auth_menu ;;
     2fa-menu) need_root; with_lock access_totp_menu ;;
     verify) shift; access_verify "$@" ;;
     2fa-manage) need_root; with_lock access_tfa_manage ;;
